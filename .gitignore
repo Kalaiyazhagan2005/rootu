@@ -15,6 +15,9 @@ mobile/.dart_tool/
 backend/.env
 backend/.env.*
 !backend/.env.example
+mobile/.env
+mobile/.env.*
+!mobile/.env.example
 
 # IDE
 .idea/

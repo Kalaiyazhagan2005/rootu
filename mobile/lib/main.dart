@@ -1,10 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'core/theme/app_theme.dart';
 import 'features/auth/login_screen.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Load mobile/.env if present (gracefully fallback if not found in CI/tests)
+  try {
+    await dotenv.load(fileName: ".env");
+  } catch (_) {}
 
   // Configure high-contrast transparent status bar for sleek modern mobile UI
   SystemChrome.setSystemUIOverlayStyle(
