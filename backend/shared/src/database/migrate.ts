@@ -12,19 +12,27 @@ export async function runMigrations() {
     process.exit(1);
   }
 
-  console.log(`[RootU Migration] Connecting to PostgreSQL database...`);
+  console.log('[RootU Migration] Connecting to PostgreSQL database...');
   const pool = new Pool({ connectionString: databaseUrl });
 
   try {
     const client = await pool.connect();
     console.log('[RootU Migration] Connected successfully.');
 
-    const sqlPath = path.join(__dirname, 'migrations', '001_initial_schema.sql');
-    const sql = fs.readFileSync(sqlPath, 'utf8');
+    const migrationsDir = path.join(__dirname, 'migrations');
+    const migrationFiles = fs
+      .readdirSync(migrationsDir)
+      .filter((file) => file.endsWith('.sql'))
+      .sort();
 
-    console.log('[RootU Migration] Executing 001_initial_schema.sql...');
-    await client.query(sql);
-    console.log('[RootU Migration] All tables and indexes created successfully!');
+    for (const file of migrationFiles) {
+      const sqlPath = path.join(migrationsDir, file);
+      const sql = fs.readFileSync(sqlPath, 'utf8');
+      console.log(`[RootU Migration] Executing ${file}...`);
+      await client.query(sql);
+    }
+
+    console.log('[RootU Migration] All migrations applied successfully!');
 
     client.release();
     await pool.end();
@@ -38,4 +46,3 @@ export async function runMigrations() {
 if (require.main === module) {
   runMigrations();
 }
-

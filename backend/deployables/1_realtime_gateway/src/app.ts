@@ -18,7 +18,10 @@ import {
   LeaveTripSchema,
   EmergencyBroadcastSchema,
   TeaBreakSchema,
+  ChatTripSendSchema,
+  ChatDmSendSchema,
 } from '../ingest/telemetry.schemas';
+import { chatService } from '../../../shared/src/services/chat.service';
 import { GatewayStats } from './types';
 
 export interface GatewayAppOptions {
@@ -40,6 +43,7 @@ export class RealtimeGatewayApp {
   public writeBehindQueue: WriteBehindQueue;
   public telemetryIngestor: TelemetryIngestor;
 
+  private subscribedDmUsers = new Set<string>();
   private isRunning = false;
 
   constructor(options: GatewayAppOptions = {}) {
@@ -130,6 +134,7 @@ export class RealtimeGatewayApp {
             this.bindSocketEvents(ws);
             this.connectionManager
               .registerConnection(ws, authUser.userId, authUser.phoneE164)
+              .then(() => this.subscribeUserDmChannel(authUser.userId))
               .catch((err) => {
                 console.error('[RealtimeGateway Handshake Register Error]:', err.message);
                 ws.close(1011, 'Internal Error');
@@ -234,6 +239,7 @@ export class RealtimeGatewayApp {
           authUser.userId,
           authUser.phoneE164
         );
+        await this.subscribeUserDmChannel(authUser.userId);
       } catch (err: any) {
         this.connectionManager.sendSafe(socket, {
           type: 'auth:error',
@@ -416,6 +422,80 @@ export class RealtimeGatewayApp {
         break;
       }
 
+      case 'chat:trip_send': {
+        const parse = ChatTripSendSchema.safeParse(message);
+        if (!parse.success) {
+          this.connectionManager.sendSafe(socket, {
+            type: 'error',
+            code: 'VALIDATION_ERROR',
+            message: parse.error.issues[0].message,
+          });
+          return;
+        }
+
+        try {
+          const saved = await chatService.sendTripMessage(
+            parse.data.tripId,
+            context.userId,
+            parse.data.body
+          );
+          await this.roomManager.publishTripChatMessage(parse.data.tripId, saved);
+          this.connectionManager.sendSafe(socket, {
+            type: 'chat:trip_ack',
+            tripId: parse.data.tripId,
+            messageId: saved.id,
+          });
+        } catch (err: any) {
+          this.connectionManager.sendSafe(socket, {
+            type: 'error',
+            code: err.status === 403 ? 'FORBIDDEN' : 'CHAT_ERROR',
+            message: err.message || 'Failed to send trip chat message',
+          });
+        }
+        break;
+      }
+
+      case 'chat:dm_send': {
+        const parse = ChatDmSendSchema.safeParse(message);
+        if (!parse.success) {
+          this.connectionManager.sendSafe(socket, {
+            type: 'error',
+            code: 'VALIDATION_ERROR',
+            message: parse.error.issues[0].message,
+          });
+          return;
+        }
+
+        try {
+          const saved = await chatService.sendDmMessage(
+            context.userId,
+            parse.data.recipientId,
+            parse.data.body
+          );
+          const dmPayload = JSON.stringify({
+            type: 'chat:dm_message',
+            peerId: context.userId,
+            recipientId: parse.data.recipientId,
+            message: saved,
+          });
+          await this.redisManager.publish(`rootu:user:${parse.data.recipientId}:dm`, dmPayload);
+          await this.redisManager.publish(`rootu:user:${context.userId}:dm`, dmPayload);
+
+          this.connectionManager.sendSafe(socket, {
+            type: 'chat:dm_ack',
+            recipientId: parse.data.recipientId,
+            messageId: saved.id,
+          });
+        } catch (err: any) {
+          this.connectionManager.sendSafe(socket, {
+            type: 'error',
+            code: err.status === 403 ? 'FORBIDDEN' : 'CHAT_ERROR',
+            message: err.message || 'Failed to send direct message',
+          });
+        }
+        break;
+      }
+
       default: {
         this.connectionManager.sendSafe(socket, {
           type: 'error',
@@ -438,8 +518,33 @@ export class RealtimeGatewayApp {
       await this.roomManager.leaveAllTrips(context.socket, context);
       if (!this.connectionManager.isUserConnected(context.userId)) {
         this.telemetryIngestor.cleanupUser(context.userId);
+        await this.unsubscribeUserDmChannel(context.userId);
       }
     });
+  }
+
+  private async subscribeUserDmChannel(userId: string): Promise<void> {
+    if (this.subscribedDmUsers.has(userId)) return;
+    this.subscribedDmUsers.add(userId);
+    await this.redisManager.subscribe(`rootu:user:${userId}:dm`, (payload) => {
+      try {
+        const parsed = JSON.parse(payload);
+        this.connectionManager.sendToUser(userId, parsed);
+      } catch (err) {
+        console.error('[RealtimeGateway DM parse error]:', err);
+      }
+    });
+  }
+
+  private async unsubscribeUserDmChannel(userId: string): Promise<void> {
+    if (!this.subscribedDmUsers.has(userId)) return;
+    this.subscribedDmUsers.delete(userId);
+    if (!this.isRunning) return;
+    try {
+      await this.redisManager.unsubscribe(`rootu:user:${userId}:dm`);
+    } catch {
+      // Ignore unsubscribe errors when Redis is already shutting down
+    }
   }
 
   public async start(port?: number, host?: string): Promise<string> {

@@ -63,3 +63,21 @@ export const TeaBreakSchema = z.object({
     .optional(),
 });
 
+export const ChatTripSendSchema = z.object({
+  tripId: z.string().uuid('Invalid Trip UUID'),
+  body: z
+    .string()
+    .trim()
+    .min(1, 'Message cannot be empty')
+    .max(2000, 'Message cannot exceed 2000 characters'),
+});
+
+export const ChatDmSendSchema = z.object({
+  recipientId: z.string().uuid('Invalid Recipient UUID'),
+  body: z
+    .string()
+    .trim()
+    .min(1, 'Message cannot be empty')
+    .max(2000, 'Message cannot exceed 2000 characters'),
+});
+

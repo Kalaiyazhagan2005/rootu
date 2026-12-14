@@ -16,6 +16,7 @@ export interface UserResponse {
   id: string;
   phoneE164: string;
   fullName: string;
+  username: string | null;
   createdAt: Date;
 }
 
@@ -163,6 +164,7 @@ export class AuthService {
     verificationToken: string;
     phone: string;
     fullName: string;
+    username?: string;
     password: string;
     acceptTerms: boolean;
     deviceInfo?: string;
@@ -203,6 +205,7 @@ export class AuthService {
     const user = await db.createUser({
       phoneE164,
       fullName: data.fullName.trim(),
+      username: data.username?.trim().toLowerCase() || null,
       passwordHash,
       termsAcceptedAt: new Date(),
     });
@@ -602,6 +605,7 @@ export class AuthService {
       id: user.id,
       phoneE164: user.phoneE164,
       fullName: user.fullName,
+      username: user.username ?? null,
       createdAt: user.createdAt,
     };
   }

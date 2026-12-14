@@ -6,12 +6,19 @@ export interface UserRecord {
   id: string;
   phoneE164: string;
   fullName: string;
+  username?: string | null;
   passwordHash: string;
   termsAcceptedAt: Date;
   isActive: boolean;
   passwordChangedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface PublicUserSummary {
+  id: string;
+  fullName: string;
+  username: string | null;
 }
 
 export interface RefreshTokenRecord {
@@ -58,6 +65,9 @@ export interface TripRecord {
   title: string;
   joinCode: string;
   creatorId: string;
+  destinationName?: string | null;
+  description?: string | null;
+  inviteExpiresAt?: Date | null;
   isActive: boolean;
   createdAt: Date;
 }
@@ -66,8 +76,48 @@ export interface TripMemberRecord {
   id: string;
   tripId: string;
   userId: string;
-  role: string;
+  role: 'ADMIN' | 'RIDER' | string;
   joinedAt: Date;
+}
+
+export interface TripMemberDetailedRecord extends TripMemberRecord {
+  fullName: string;
+  username: string | null;
+}
+
+export interface TripWithMembership extends TripRecord {
+  myRole: string;
+  memberCount: number;
+}
+
+export interface FriendshipRecord {
+  id: string;
+  requesterId: string;
+  addresseeId: string;
+  status: 'PENDING' | 'ACCEPTED' | 'BLOCKED';
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface FriendWithProfile {
+  friendshipId: string;
+  status: 'PENDING' | 'ACCEPTED' | 'BLOCKED';
+  direction: 'INCOMING' | 'OUTGOING' | 'MUTUAL';
+  user: PublicUserSummary;
+  updatedAt: Date;
+}
+
+export interface ChatMessageRecord {
+  id: string;
+  roomType: 'TRIP' | 'DM';
+  tripId: string | null;
+  dmPairKey: string | null;
+  senderId: string;
+  senderName: string;
+  senderUsername: string | null;
+  messageType: 'TEXT' | 'SYSTEM' | 'INVITE';
+  body: string;
+  createdAt: Date;
 }
 
 /**
@@ -89,6 +139,8 @@ export class DatabaseStore {
   private breadcrumbs: BreadcrumbRecord[] = [];
   private tripsById = new Map<string, TripRecord>();
   private tripMembers = new Map<string, TripMemberRecord[]>(); // key: tripId
+  private friendships = new Map<string, FriendshipRecord>(); // key: sorted pair key
+  private chatMessages: ChatMessageRecord[] = [];
 
   constructor() {
     if (config.database.url) {
@@ -113,28 +165,52 @@ export class DatabaseStore {
     return this.pool;
   }
 
+  // --- Helpers ---
+
+  private mapUserRow(row: any): UserRecord {
+    return {
+      id: row.id,
+      phoneE164: row.phone_e164,
+      fullName: row.full_name,
+      username: row.username ?? null,
+      passwordHash: row.password_hash,
+      termsAcceptedAt: new Date(row.terms_accepted_at),
+      isActive: Boolean(row.is_active),
+      passwordChangedAt: row.password_changed_at ? new Date(row.password_changed_at) : undefined,
+      createdAt: new Date(row.created_at),
+      updatedAt: new Date(row.updated_at),
+    };
+  }
+
+  private mapTripRow(row: any): TripRecord {
+    return {
+      id: row.id,
+      title: row.title,
+      joinCode: row.join_code,
+      creatorId: row.creator_id,
+      destinationName: row.destination_name ?? null,
+      description: row.description ?? null,
+      inviteExpiresAt: row.invite_expires_at ? new Date(row.invite_expires_at) : null,
+      isActive: Boolean(row.is_active),
+      createdAt: new Date(row.created_at),
+    };
+  }
+
+  public static makeDmPairKey(userA: string, userB: string): string {
+    return userA < userB ? `${userA}:${userB}` : `${userB}:${userA}`;
+  }
+
   // --- User Operations ---
 
   public async findUserByPhone(phoneE164: string): Promise<UserRecord | null> {
     if (this.pool) {
       const res = await this.pool.query(
-        `SELECT id, phone_e164, full_name, password_hash, terms_accepted_at, is_active, password_changed_at, created_at, updated_at
+        `SELECT id, phone_e164, full_name, username, password_hash, terms_accepted_at, is_active, password_changed_at, created_at, updated_at
          FROM users WHERE phone_e164 = $1`,
         [phoneE164]
       );
       if (res.rows.length === 0) return null;
-      const row = res.rows[0];
-      return {
-        id: row.id,
-        phoneE164: row.phone_e164,
-        fullName: row.full_name,
-        passwordHash: row.password_hash,
-        termsAcceptedAt: new Date(row.terms_accepted_at),
-        isActive: Boolean(row.is_active),
-        passwordChangedAt: row.password_changed_at ? new Date(row.password_changed_at) : undefined,
-        createdAt: new Date(row.created_at),
-        updatedAt: new Date(row.updated_at),
-      };
+      return this.mapUserRow(res.rows[0]);
     }
 
     const user = this.usersByPhone.get(phoneE164);
@@ -144,58 +220,66 @@ export class DatabaseStore {
   public async findUserById(id: string): Promise<UserRecord | null> {
     if (this.pool) {
       const res = await this.pool.query(
-        `SELECT id, phone_e164, full_name, password_hash, terms_accepted_at, is_active, password_changed_at, created_at, updated_at
+        `SELECT id, phone_e164, full_name, username, password_hash, terms_accepted_at, is_active, password_changed_at, created_at, updated_at
          FROM users WHERE id = $1`,
         [id]
       );
       if (res.rows.length === 0) return null;
-      const row = res.rows[0];
-      return {
-        id: row.id,
-        phoneE164: row.phone_e164,
-        fullName: row.full_name,
-        passwordHash: row.password_hash,
-        termsAcceptedAt: new Date(row.terms_accepted_at),
-        isActive: Boolean(row.is_active),
-        passwordChangedAt: row.password_changed_at ? new Date(row.password_changed_at) : undefined,
-        createdAt: new Date(row.created_at),
-        updatedAt: new Date(row.updated_at),
-      };
+      return this.mapUserRow(res.rows[0]);
     }
 
     const user = this.usersById.get(id);
     return user ? { ...user } : null;
   }
 
+  public async findUserByUsername(username: string): Promise<UserRecord | null> {
+    const normalized = username.trim().toLowerCase();
+    if (!normalized) return null;
+
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT id, phone_e164, full_name, username, password_hash, terms_accepted_at, is_active, password_changed_at, created_at, updated_at
+         FROM users WHERE LOWER(username) = $1`,
+        [normalized]
+      );
+      if (res.rows.length === 0) return null;
+      return this.mapUserRow(res.rows[0]);
+    }
+
+    for (const user of this.usersById.values()) {
+      if (user.username && user.username.toLowerCase() === normalized) {
+        return { ...user };
+      }
+    }
+    return null;
+  }
+
   public async createUser(data: {
     phoneE164: string;
     fullName: string;
+    username?: string | null;
     passwordHash: string;
     termsAcceptedAt: Date;
   }): Promise<UserRecord> {
+    const cleanUsername = data.username ? data.username.trim().toLowerCase() : null;
+
     if (this.pool) {
       try {
         const res = await this.pool.query(
-          `INSERT INTO users (phone_e164, full_name, password_hash, terms_accepted_at, is_active, password_changed_at)
-           VALUES ($1, $2, $3, $4, TRUE, NOW())
-           RETURNING id, phone_e164, full_name, password_hash, terms_accepted_at, is_active, password_changed_at, created_at, updated_at`,
-          [data.phoneE164, data.fullName, data.passwordHash, data.termsAcceptedAt]
+          `INSERT INTO users (phone_e164, full_name, username, password_hash, terms_accepted_at, is_active, password_changed_at)
+           VALUES ($1, $2, $3, $4, $5, TRUE, NOW())
+           RETURNING id, phone_e164, full_name, username, password_hash, terms_accepted_at, is_active, password_changed_at, created_at, updated_at`,
+          [data.phoneE164, data.fullName, cleanUsername, data.passwordHash, data.termsAcceptedAt]
         );
-        const row = res.rows[0];
-        return {
-          id: row.id,
-          phoneE164: row.phone_e164,
-          fullName: row.full_name,
-          passwordHash: row.password_hash,
-          termsAcceptedAt: new Date(row.terms_accepted_at),
-          isActive: Boolean(row.is_active),
-          passwordChangedAt: row.password_changed_at ? new Date(row.password_changed_at) : undefined,
-          createdAt: new Date(row.created_at),
-          updatedAt: new Date(row.updated_at),
-        };
+        return this.mapUserRow(res.rows[0]);
       } catch (err: any) {
         if (err.code === '23505') {
-          const conflictErr: any = new Error('A user with this mobile number already exists');
+          const isUsernameConflict = String(err.constraint || '').includes('username');
+          const conflictErr: any = new Error(
+            isUsernameConflict
+              ? 'This username is already taken'
+              : 'A user with this mobile number already exists'
+          );
           conflictErr.status = 409;
           throw conflictErr;
         }
@@ -209,11 +293,18 @@ export class DatabaseStore {
       throw err;
     }
 
+    if (cleanUsername && (await this.findUserByUsername(cleanUsername))) {
+      const err: any = new Error('This username is already taken');
+      err.status = 409;
+      throw err;
+    }
+
     const now = new Date();
     const user: UserRecord = {
       id: crypto.randomUUID(),
       phoneE164: data.phoneE164,
       fullName: data.fullName,
+      username: cleanUsername,
       passwordHash: data.passwordHash,
       termsAcceptedAt: data.termsAcceptedAt,
       isActive: true,
@@ -225,6 +316,121 @@ export class DatabaseStore {
     this.usersByPhone.set(user.phoneE164, user);
     this.usersById.set(user.id, user);
     return { ...user };
+  }
+
+  public async updateUsername(userId: string, username: string): Promise<UserRecord> {
+    const clean = username.trim().toLowerCase();
+
+    if (this.pool) {
+      try {
+        const res = await this.pool.query(
+          `UPDATE users
+           SET username = $1, updated_at = NOW()
+           WHERE id = $2
+           RETURNING id, phone_e164, full_name, username, password_hash, terms_accepted_at, is_active, password_changed_at, created_at, updated_at`,
+          [clean, userId]
+        );
+        if (res.rows.length === 0) {
+          const err: any = new Error('User not found');
+          err.status = 404;
+          throw err;
+        }
+        return this.mapUserRow(res.rows[0]);
+      } catch (err: any) {
+        if (err.code === '23505') {
+          const conflictErr: any = new Error('This username is already taken');
+          conflictErr.status = 409;
+          throw conflictErr;
+        }
+        throw err;
+      }
+    }
+
+    const existing = await this.findUserByUsername(clean);
+    if (existing && existing.id !== userId) {
+      const conflictErr: any = new Error('This username is already taken');
+      conflictErr.status = 409;
+      throw conflictErr;
+    }
+
+    const user = this.usersById.get(userId);
+    if (!user) {
+      const err: any = new Error('User not found');
+      err.status = 404;
+      throw err;
+    }
+    user.username = clean;
+    user.updatedAt = new Date();
+    this.usersById.set(user.id, user);
+    this.usersByPhone.set(user.phoneE164, user);
+    return { ...user };
+  }
+
+  public async searchUsers(query: string, excludeUserId: string, limit: number = 20): Promise<PublicUserSummary[]> {
+    const clean = query.trim().replace(/^@/, '').toLowerCase();
+    if (!clean) return [];
+
+    if (this.pool) {
+      const pattern = `%${clean}%`;
+      const res = await this.pool.query(
+        `SELECT id, full_name, username
+         FROM users
+         WHERE is_active = TRUE
+           AND id <> $1
+           AND (LOWER(COALESCE(username, '')) LIKE $2 OR LOWER(full_name) LIKE $2)
+         ORDER BY
+           CASE WHEN LOWER(COALESCE(username, '')) = $3 THEN 0 ELSE 1 END,
+           full_name ASC
+         LIMIT $4`,
+        [excludeUserId, pattern, clean, limit]
+      );
+      return res.rows.map((r) => ({
+        id: r.id,
+        fullName: r.full_name,
+        username: r.username ?? null,
+      }));
+    }
+
+    const matches: PublicUserSummary[] = [];
+    for (const u of this.usersById.values()) {
+      if (!u.isActive || u.id === excludeUserId) continue;
+      const uname = (u.username || '').toLowerCase();
+      const fname = u.fullName.toLowerCase();
+      if (uname.includes(clean) || fname.includes(clean)) {
+        matches.push({ id: u.id, fullName: u.fullName, username: u.username ?? null });
+      }
+    }
+    return matches.slice(0, limit);
+  }
+
+  public async findUsersByPhones(phonesE164: string[], excludeUserId: string): Promise<PublicUserSummary[]> {
+    const unique = Array.from(new Set(phonesE164.filter(Boolean))).slice(0, 200);
+    if (unique.length === 0) return [];
+
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT id, full_name, username
+         FROM users
+         WHERE is_active = TRUE
+           AND id <> $1
+           AND phone_e164 = ANY($2::varchar[])`,
+        [excludeUserId, unique]
+      );
+      return res.rows.map((r) => ({
+        id: r.id,
+        fullName: r.full_name,
+        username: r.username ?? null,
+      }));
+    }
+
+    const results: PublicUserSummary[] = [];
+    for (const phone of unique) {
+      const u = this.usersByPhone.get(phone);
+      if (u && u.isActive && u.id !== excludeUserId) {
+        results.push({ id: u.id, fullName: u.fullName, username: u.username ?? null });
+      }
+    }
+    return results;
   }
 
   public async updatePassword(userId: string, newPasswordHash: string): Promise<void> {
@@ -909,24 +1115,28 @@ export class DatabaseStore {
     title: string;
     joinCode: string;
     creatorId: string;
+    destinationName?: string | null;
+    description?: string | null;
+    inviteExpiresAt?: Date | null;
   }): Promise<TripRecord> {
+    const expiresAt = data.inviteExpiresAt ?? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
     if (this.pool) {
       const res = await this.pool.query(
-        `INSERT INTO trips (title, join_code, creator_id, is_active)
-         VALUES ($1, $2, $3, TRUE)
-         RETURNING id, title, join_code, creator_id, is_active, created_at`,
-        [data.title, data.joinCode, data.creatorId]
+        `INSERT INTO trips (title, join_code, creator_id, destination_name, description, invite_expires_at, is_active)
+         VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+         RETURNING id, title, join_code, creator_id, destination_name, description, invite_expires_at, is_active, created_at`,
+        [
+          data.title,
+          data.joinCode,
+          data.creatorId,
+          data.destinationName ?? null,
+          data.description ?? null,
+          expiresAt,
+        ]
       );
-      const row = res.rows[0];
-      const trip: TripRecord = {
-        id: row.id,
-        title: row.title,
-        joinCode: row.join_code,
-        creatorId: row.creator_id,
-        isActive: Boolean(row.is_active),
-        createdAt: new Date(row.created_at),
-      };
-      await this.addTripMember(trip.id, data.creatorId, 'CREATOR');
+      const trip = this.mapTripRow(res.rows[0]);
+      await this.addTripMember(trip.id, data.creatorId, 'ADMIN');
       return trip;
     }
 
@@ -935,35 +1145,87 @@ export class DatabaseStore {
       title: data.title,
       joinCode: data.joinCode,
       creatorId: data.creatorId,
+      destinationName: data.destinationName ?? null,
+      description: data.description ?? null,
+      inviteExpiresAt: expiresAt,
       isActive: true,
       createdAt: new Date(),
     };
     this.tripsById.set(trip.id, trip);
-    await this.addTripMember(trip.id, data.creatorId, 'CREATOR');
+    await this.addTripMember(trip.id, data.creatorId, 'ADMIN');
     return { ...trip };
   }
 
   public async findTripById(tripId: string): Promise<TripRecord | null> {
     if (this.pool) {
       const res = await this.pool.query(
-        `SELECT id, title, join_code, creator_id, is_active, created_at
+        `SELECT id, title, join_code, creator_id, destination_name, description, invite_expires_at, is_active, created_at
          FROM trips WHERE id = $1`,
         [tripId]
       );
       if (res.rows.length === 0) return null;
-      const row = res.rows[0];
-      return {
-        id: row.id,
-        title: row.title,
-        joinCode: row.join_code,
-        creatorId: row.creator_id,
-        isActive: Boolean(row.is_active),
-        createdAt: new Date(row.created_at),
-      };
+      return this.mapTripRow(res.rows[0]);
     }
 
     const trip = this.tripsById.get(tripId);
     return trip ? { ...trip } : null;
+  }
+
+  public async findTripByJoinCode(joinCode: string): Promise<TripRecord | null> {
+    const code = joinCode.trim().toUpperCase();
+    if (!code) return null;
+
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT id, title, join_code, creator_id, destination_name, description, invite_expires_at, is_active, created_at
+         FROM trips WHERE UPPER(join_code) = $1`,
+        [code]
+      );
+      if (res.rows.length === 0) return null;
+      return this.mapTripRow(res.rows[0]);
+    }
+
+    for (const trip of this.tripsById.values()) {
+      if (trip.joinCode.toUpperCase() === code) {
+        return { ...trip };
+      }
+    }
+    return null;
+  }
+
+  public async listTripsForUser(userId: string): Promise<TripWithMembership[]> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT t.id, t.title, t.join_code, t.creator_id, t.destination_name, t.description, t.invite_expires_at, t.is_active, t.created_at,
+                tm.role AS my_role,
+                (SELECT COUNT(*)::int FROM trip_members WHERE trip_id = t.id) AS member_count
+         FROM trips t
+         INNER JOIN trip_members tm ON tm.trip_id = t.id
+         WHERE tm.user_id = $1 AND t.is_active = TRUE
+         ORDER BY t.created_at DESC`,
+        [userId]
+      );
+      return res.rows.map((row) => ({
+        ...this.mapTripRow(row),
+        myRole: row.my_role,
+        memberCount: Number(row.member_count),
+      }));
+    }
+
+    const results: TripWithMembership[] = [];
+    for (const trip of this.tripsById.values()) {
+      if (!trip.isActive) continue;
+      const members = this.tripMembers.get(trip.id) || [];
+      const me = members.find((m) => m.userId === userId);
+      if (me) {
+        results.push({
+          ...trip,
+          myRole: me.role,
+          memberCount: members.length,
+        });
+      }
+    }
+    return results.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   }
 
   public async addTripMember(tripId: string, userId: string, role: string = 'RIDER'): Promise<TripMemberRecord> {
@@ -1003,6 +1265,91 @@ export class DatabaseStore {
     return { ...member };
   }
 
+  public async getTripMemberRole(tripId: string, userId: string): Promise<string | null> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT role FROM trip_members WHERE trip_id = $1 AND user_id = $2`,
+        [tripId, userId]
+      );
+      return res.rows.length > 0 ? res.rows[0].role : null;
+    }
+
+    const members = this.tripMembers.get(tripId) || [];
+    const found = members.find((m) => m.userId === userId);
+    return found ? found.role : null;
+  }
+
+  public async updateTripMemberRole(
+    tripId: string,
+    userId: string,
+    role: 'ADMIN' | 'RIDER'
+  ): Promise<TripMemberRecord | null> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `UPDATE trip_members
+         SET role = $1
+         WHERE trip_id = $2 AND user_id = $3
+         RETURNING id, trip_id, user_id, role, joined_at`,
+        [role, tripId, userId]
+      );
+      if (res.rows.length === 0) return null;
+      const row = res.rows[0];
+      return {
+        id: row.id,
+        tripId: row.trip_id,
+        userId: row.user_id,
+        role: row.role,
+        joinedAt: new Date(row.joined_at),
+      };
+    }
+
+    const members = this.tripMembers.get(tripId) || [];
+    const idx = members.findIndex((m) => m.userId === userId);
+    if (idx < 0) return null;
+    members[idx].role = role;
+    return { ...members[idx] };
+  }
+
+  public async removeTripMember(tripId: string, userId: string): Promise<boolean> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `DELETE FROM trip_members WHERE trip_id = $1 AND user_id = $2`,
+        [tripId, userId]
+      );
+      return (res.rowCount ?? 0) > 0;
+    }
+
+    const members = this.tripMembers.get(tripId) || [];
+    const filtered = members.filter((m) => m.userId !== userId);
+    if (filtered.length === members.length) return false;
+    this.tripMembers.set(tripId, filtered);
+    return true;
+  }
+
+  public async regenerateTripInvite(
+    tripId: string,
+    newJoinCode: string,
+    expiresAt: Date
+  ): Promise<TripRecord | null> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `UPDATE trips
+         SET join_code = $1, invite_expires_at = $2
+         WHERE id = $3
+         RETURNING id, title, join_code, creator_id, destination_name, description, invite_expires_at, is_active, created_at`,
+        [newJoinCode, expiresAt, tripId]
+      );
+      if (res.rows.length === 0) return null;
+      return this.mapTripRow(res.rows[0]);
+    }
+
+    const trip = this.tripsById.get(tripId);
+    if (!trip) return null;
+    trip.joinCode = newJoinCode;
+    trip.inviteExpiresAt = expiresAt;
+    return { ...trip };
+  }
+
   public async isTripMember(tripId: string, userId: string): Promise<boolean> {
     if (this.pool) {
       const res = await this.pool.query(
@@ -1036,6 +1383,361 @@ export class DatabaseStore {
     return (this.tripMembers.get(tripId) || []).map((m) => ({ ...m }));
   }
 
+  public async getTripMembersDetailed(tripId: string): Promise<TripMemberDetailedRecord[]> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT tm.id, tm.trip_id, tm.user_id, tm.role, tm.joined_at, u.full_name, u.username
+         FROM trip_members tm
+         INNER JOIN users u ON u.id = tm.user_id
+         WHERE tm.trip_id = $1
+         ORDER BY CASE WHEN tm.role = 'ADMIN' THEN 0 ELSE 1 END, tm.joined_at ASC`,
+        [tripId]
+      );
+      return res.rows.map((row) => ({
+        id: row.id,
+        tripId: row.trip_id,
+        userId: row.user_id,
+        role: row.role,
+        joinedAt: new Date(row.joined_at),
+        fullName: row.full_name,
+        username: row.username ?? null,
+      }));
+    }
+
+    const members = this.tripMembers.get(tripId) || [];
+    return members
+      .map((m) => {
+        const u = this.usersById.get(m.userId);
+        return {
+          ...m,
+          fullName: u?.fullName || 'Unknown Rider',
+          username: u?.username ?? null,
+        };
+      })
+      .sort((a, b) => (a.role === 'ADMIN' ? -1 : 1) - (b.role === 'ADMIN' ? -1 : 1));
+  }
+
+  // --- Friendship Operations ---
+
+  public async getFriendshipBetween(userA: string, userB: string): Promise<FriendshipRecord | null> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT id, requester_id, addressee_id, status, created_at, updated_at
+         FROM friendships
+         WHERE (requester_id = $1 AND addressee_id = $2)
+            OR (requester_id = $2 AND addressee_id = $1)`,
+        [userA, userB]
+      );
+      if (res.rows.length === 0) return null;
+      const r = res.rows[0];
+      return {
+        id: r.id,
+        requesterId: r.requester_id,
+        addresseeId: r.addressee_id,
+        status: r.status,
+        createdAt: new Date(r.created_at),
+        updatedAt: new Date(r.updated_at),
+      };
+    }
+
+    const key = DatabaseStore.makeDmPairKey(userA, userB);
+    const f = this.friendships.get(key);
+    return f ? { ...f } : null;
+  }
+
+  public async upsertFriendRequest(requesterId: string, addresseeId: string): Promise<FriendshipRecord> {
+    const existing = await this.getFriendshipBetween(requesterId, addresseeId);
+    if (existing) {
+      if (existing.status === 'ACCEPTED') {
+        const err: any = new Error('You are already friends with this user');
+        err.status = 409;
+        throw err;
+      }
+      if (existing.status === 'BLOCKED') {
+        const err: any = new Error('Unable to send friend request to this user');
+        err.status = 403;
+        throw err;
+      }
+      // Mutual auto-accept: if the other user already sent a pending request to us
+      if (existing.requesterId === addresseeId && existing.status === 'PENDING') {
+        return this.updateFriendshipStatus(existing.id, 'ACCEPTED');
+      }
+      return existing;
+    }
+
+    if (this.pool) {
+      const res = await this.pool.query(
+        `INSERT INTO friendships (requester_id, addressee_id, status)
+         VALUES ($1, $2, 'PENDING')
+         RETURNING id, requester_id, addressee_id, status, created_at, updated_at`,
+        [requesterId, addresseeId]
+      );
+      const r = res.rows[0];
+      return {
+        id: r.id,
+        requesterId: r.requester_id,
+        addresseeId: r.addressee_id,
+        status: r.status,
+        createdAt: new Date(r.created_at),
+        updatedAt: new Date(r.updated_at),
+      };
+    }
+
+    const now = new Date();
+    const record: FriendshipRecord = {
+      id: crypto.randomUUID(),
+      requesterId,
+      addresseeId,
+      status: 'PENDING',
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.friendships.set(DatabaseStore.makeDmPairKey(requesterId, addresseeId), record);
+    return { ...record };
+  }
+
+  public async updateFriendshipStatus(
+    friendshipId: string,
+    status: 'ACCEPTED' | 'BLOCKED'
+  ): Promise<FriendshipRecord> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `UPDATE friendships SET status = $1, updated_at = NOW()
+         WHERE id = $2
+         RETURNING id, requester_id, addressee_id, status, created_at, updated_at`,
+        [status, friendshipId]
+      );
+      const r = res.rows[0];
+      return {
+        id: r.id,
+        requesterId: r.requester_id,
+        addresseeId: r.addressee_id,
+        status: r.status,
+        createdAt: new Date(r.created_at),
+        updatedAt: new Date(r.updated_at),
+      };
+    }
+
+    for (const [key, f] of this.friendships.entries()) {
+      if (f.id === friendshipId) {
+        f.status = status;
+        f.updatedAt = new Date();
+        this.friendships.set(key, f);
+        return { ...f };
+      }
+    }
+    throw new Error('Friendship not found');
+  }
+
+  public async removeFriendship(userA: string, userB: string): Promise<boolean> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `DELETE FROM friendships
+         WHERE (requester_id = $1 AND addressee_id = $2)
+            OR (requester_id = $2 AND addressee_id = $1)`,
+        [userA, userB]
+      );
+      return (res.rowCount ?? 0) > 0;
+    }
+
+    return this.friendships.delete(DatabaseStore.makeDmPairKey(userA, userB));
+  }
+
+  public async listFriendshipsForUser(userId: string): Promise<FriendWithProfile[]> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT f.id AS friendship_id, f.requester_id, f.addressee_id, f.status, f.updated_at,
+                u.id AS peer_id, u.full_name, u.username
+         FROM friendships f
+         INNER JOIN users u ON u.id = CASE
+           WHEN f.requester_id = $1 THEN f.addressee_id
+           ELSE f.requester_id
+         END
+         WHERE (f.requester_id = $1 OR f.addressee_id = $1)
+           AND u.is_active = TRUE
+           AND f.status <> 'BLOCKED'
+         ORDER BY f.updated_at DESC`,
+        [userId]
+      );
+      return res.rows.map((r) => ({
+        friendshipId: r.friendship_id,
+        status: r.status,
+        direction:
+          r.status === 'ACCEPTED'
+            ? 'MUTUAL'
+            : r.requester_id === userId
+            ? 'OUTGOING'
+            : 'INCOMING',
+        user: {
+          id: r.peer_id,
+          fullName: r.full_name,
+          username: r.username ?? null,
+        },
+        updatedAt: new Date(r.updated_at),
+      }));
+    }
+
+    const list: FriendWithProfile[] = [];
+    for (const f of this.friendships.values()) {
+      if (f.status === 'BLOCKED') continue;
+      if (f.requesterId !== userId && f.addresseeId !== userId) continue;
+      const peerId = f.requesterId === userId ? f.addresseeId : f.requesterId;
+      const peer = this.usersById.get(peerId);
+      if (!peer || !peer.isActive) continue;
+      list.push({
+        friendshipId: f.id,
+        status: f.status,
+        direction:
+          f.status === 'ACCEPTED'
+            ? 'MUTUAL'
+            : f.requesterId === userId
+            ? 'OUTGOING'
+            : 'INCOMING',
+        user: { id: peer.id, fullName: peer.fullName, username: peer.username ?? null },
+        updatedAt: f.updatedAt,
+      });
+    }
+    return list.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+  }
+
+  public async areUsersFriends(userA: string, userB: string): Promise<boolean> {
+    const f = await this.getFriendshipBetween(userA, userB);
+    return f?.status === 'ACCEPTED';
+  }
+
+  // --- Chat Message Operations ---
+
+  public async createChatMessage(data: {
+    roomType: 'TRIP' | 'DM';
+    tripId?: string | null;
+    dmPairKey?: string | null;
+    senderId: string;
+    messageType?: 'TEXT' | 'SYSTEM' | 'INVITE';
+    body: string;
+  }): Promise<ChatMessageRecord> {
+    const msgType = data.messageType || 'TEXT';
+
+    if (this.pool) {
+      const res = await this.pool.query(
+        `WITH inserted AS (
+           INSERT INTO chat_messages (room_type, trip_id, dm_pair_key, sender_id, message_type, body)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           RETURNING id, room_type, trip_id, dm_pair_key, sender_id, message_type, body, created_at
+         )
+         SELECT i.*, u.full_name AS sender_name, u.username AS sender_username
+         FROM inserted i
+         INNER JOIN users u ON u.id = i.sender_id`,
+        [
+          data.roomType,
+          data.tripId ?? null,
+          data.dmPairKey ?? null,
+          data.senderId,
+          msgType,
+          data.body,
+        ]
+      );
+      const r = res.rows[0];
+      return {
+        id: r.id,
+        roomType: r.room_type,
+        tripId: r.trip_id,
+        dmPairKey: r.dm_pair_key,
+        senderId: r.sender_id,
+        senderName: r.sender_name,
+        senderUsername: r.sender_username ?? null,
+        messageType: r.message_type,
+        body: r.body,
+        createdAt: new Date(r.created_at),
+      };
+    }
+
+    const sender = this.usersById.get(data.senderId);
+    const msg: ChatMessageRecord = {
+      id: crypto.randomUUID(),
+      roomType: data.roomType,
+      tripId: data.tripId ?? null,
+      dmPairKey: data.dmPairKey ?? null,
+      senderId: data.senderId,
+      senderName: sender?.fullName || 'Unknown Rider',
+      senderUsername: sender?.username ?? null,
+      messageType: msgType,
+      body: data.body,
+      createdAt: new Date(),
+    };
+    this.chatMessages.push(msg);
+    return { ...msg };
+  }
+
+  public async getTripMessages(tripId: string, limit: number = 50): Promise<ChatMessageRecord[]> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT m.id, m.room_type, m.trip_id, m.dm_pair_key, m.sender_id,
+                u.full_name AS sender_name, u.username AS sender_username,
+                m.message_type, m.body, m.created_at
+         FROM chat_messages m
+         INNER JOIN users u ON u.id = m.sender_id
+         WHERE m.room_type = 'TRIP' AND m.trip_id = $1
+         ORDER BY m.created_at DESC
+         LIMIT $2`,
+        [tripId, limit]
+      );
+      return res.rows
+        .map((r) => ({
+          id: r.id,
+          roomType: r.room_type as 'TRIP',
+          tripId: r.trip_id,
+          dmPairKey: r.dm_pair_key,
+          senderId: r.sender_id,
+          senderName: r.sender_name,
+          senderUsername: r.sender_username ?? null,
+          messageType: r.message_type,
+          body: r.body,
+          createdAt: new Date(r.created_at),
+        }))
+        .reverse();
+    }
+
+    return this.chatMessages
+      .filter((m) => m.roomType === 'TRIP' && m.tripId === tripId)
+      .slice(-limit);
+  }
+
+  public async getDmMessages(userA: string, userB: string, limit: number = 50): Promise<ChatMessageRecord[]> {
+    const pairKey = DatabaseStore.makeDmPairKey(userA, userB);
+
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT m.id, m.room_type, m.trip_id, m.dm_pair_key, m.sender_id,
+                u.full_name AS sender_name, u.username AS sender_username,
+                m.message_type, m.body, m.created_at
+         FROM chat_messages m
+         INNER JOIN users u ON u.id = m.sender_id
+         WHERE m.room_type = 'DM' AND m.dm_pair_key = $1
+         ORDER BY m.created_at DESC
+         LIMIT $2`,
+        [pairKey, limit]
+      );
+      return res.rows
+        .map((r) => ({
+          id: r.id,
+          roomType: r.room_type as 'DM',
+          tripId: r.trip_id,
+          dmPairKey: r.dm_pair_key,
+          senderId: r.sender_id,
+          senderName: r.sender_name,
+          senderUsername: r.sender_username ?? null,
+          messageType: r.message_type,
+          body: r.body,
+          createdAt: new Date(r.created_at),
+        }))
+        .reverse();
+    }
+
+    return this.chatMessages
+      .filter((m) => m.roomType === 'DM' && m.dmPairKey === pairKey)
+      .slice(-limit);
+  }
+
   public async clearAll(): Promise<void> {
     if (this.pool) {
       try {
@@ -1049,6 +1751,8 @@ export class DatabaseStore {
             otp_requests,
             trip_members,
             trips,
+            friendships,
+            chat_messages,
             breadcrumbs
           CASCADE;
         `);
@@ -1067,6 +1771,8 @@ export class DatabaseStore {
     this.breadcrumbs = [];
     this.tripsById.clear();
     this.tripMembers.clear();
+    this.friendships.clear();
+    this.chatMessages = [];
   }
 
   public async close(): Promise<void> {

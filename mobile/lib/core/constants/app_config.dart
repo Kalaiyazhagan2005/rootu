@@ -10,16 +10,21 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 class AppConfig {
   AppConfig._();
 
+  static String? _envValue(String key) {
+    if (!dotenv.isInitialized) return null;
+    final val = dotenv.env[key];
+    return (val != null && val.isNotEmpty) ? val : null;
+  }
+
   /// Root API host URL (without trailing slash).
   static String get apiBaseUrl {
-    final envUrl = dotenv.env['API_BASE_URL'];
-    if (envUrl != null && envUrl.isNotEmpty) return envUrl;
-    return const String.fromEnvironment(
-      'API_BASE_URL',
-      defaultValue: kReleaseMode
-          ? 'https://api.rootu.app'
-          : 'http://127.0.0.1:3000',
-    );
+    return _envValue('API_BASE_URL') ??
+        const String.fromEnvironment(
+          'API_BASE_URL',
+          defaultValue: kReleaseMode
+              ? 'https://api.rootu.app'
+              : 'http://127.0.0.1:3000',
+        );
   }
 
   /// Full endpoint for Authentication API.
@@ -27,13 +32,12 @@ class AppConfig {
 
   /// WebSocket URL for Realtime Gateway.
   static String get wsBaseUrl {
-    final envWs = dotenv.env['WS_BASE_URL'];
-    if (envWs != null && envWs.isNotEmpty) return envWs;
-    return const String.fromEnvironment(
-      'WS_BASE_URL',
-      defaultValue: kReleaseMode
-          ? 'wss://realtime.rootu.app/ws'
-          : 'ws://127.0.0.1:3001/ws',
-    );
+    return _envValue('WS_BASE_URL') ??
+        const String.fromEnvironment(
+          'WS_BASE_URL',
+          defaultValue: kReleaseMode
+              ? 'wss://realtime.rootu.app/ws'
+              : 'ws://127.0.0.1:3001/ws',
+        );
   }
 }

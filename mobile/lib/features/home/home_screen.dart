@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../core/theme/app_theme.dart';
 import '../auth/login_screen.dart';
+import '../convoy/group_trips_hub_screen.dart';
 import '../map/map_screen.dart';
 
 class HomeScreen extends StatelessWidget {
@@ -156,6 +157,11 @@ class HomeScreen extends StatelessWidget {
               title: 'Group Trips & Convoy',
               subtitle: 'Connect with riders on the road with real-time HUD',
               badge: '25k CCU Mesh',
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const GroupTripsHubScreen()),
+                );
+              },
             ),
             const SizedBox(height: 12),
 

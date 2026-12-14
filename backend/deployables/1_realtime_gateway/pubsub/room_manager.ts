@@ -70,12 +70,20 @@ export class RoomManager {
     // 3. Register in Redis active riders set
     await this.redisManager.sadd(`trip:${tripId}:active_riders`, userId);
 
-    // 4. Ensure subscription to Redis location channel for this trip
+    // 4. Ensure subscription to Redis location and chat channels for this trip
     const locationChannel = `rootu:trip:${tripId}:locations`;
     if (!this.subscribedChannels.has(locationChannel)) {
       this.subscribedChannels.add(locationChannel);
       await this.redisManager.subscribe(locationChannel, (message) => {
         this.handleLocationChannelMessage(tripId, message);
+      });
+    }
+
+    const chatChannel = `rootu:trip:${tripId}:chat`;
+    if (!this.subscribedChannels.has(chatChannel)) {
+      this.subscribedChannels.add(chatChannel);
+      await this.redisManager.subscribe(chatChannel, (message) => {
+        this.handleChatChannelMessage(tripId, message);
       });
     }
 
@@ -104,11 +112,17 @@ export class RoomManager {
       roomSockets.delete(socket);
       if (roomSockets.size === 0) {
         this.tripRooms.delete(tripId);
-        // Unsubscribe from Redis location channel if no local sockets remain
+        // Unsubscribe from Redis location and chat channels if no local sockets remain
         const locationChannel = `rootu:trip:${tripId}:locations`;
         if (this.subscribedChannels.has(locationChannel)) {
           this.subscribedChannels.delete(locationChannel);
           await this.redisManager.unsubscribe(locationChannel);
+        }
+
+        const chatChannel = `rootu:trip:${tripId}:chat`;
+        if (this.subscribedChannels.has(chatChannel)) {
+          this.subscribedChannels.delete(chatChannel);
+          await this.redisManager.unsubscribe(chatChannel);
         }
 
         // Notify room empty listeners to clean up alert channel subscriptions
@@ -206,6 +220,26 @@ export class RoomManager {
     } catch (err) {
       console.error('[RoomManager location parse error]:', err);
     }
+  }
+
+  private handleChatChannelMessage(tripId: string, message: string): void {
+    try {
+      const data = JSON.parse(message);
+      this.broadcastToRoom(tripId, data);
+    } catch (err) {
+      console.error('[RoomManager chat parse error]:', err);
+    }
+  }
+
+  public async publishTripChatMessage(tripId: string, payload: any): Promise<void> {
+    await this.redisManager.publish(
+      `rootu:trip:${tripId}:chat`,
+      JSON.stringify({
+        type: 'chat:trip_message',
+        tripId,
+        message: payload,
+      })
+    );
   }
 
   public broadcastToRoom(tripId: string, message: any, excludeSocket?: WebSocket): number {

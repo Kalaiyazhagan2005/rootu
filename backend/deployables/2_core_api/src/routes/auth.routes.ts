@@ -1,7 +1,6 @@
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { authService } from '../../../../shared/src/services/auth.service';
-import { TokenService } from '../../../../shared/src/services/token.service';
-import { db } from '../../../../shared/src/database/db';
+import { authenticateRequest } from '../middleware/auth.middleware';
 import {
   SendOtpSchema,
   VerifyOtpSchema,
@@ -82,6 +81,7 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         verificationToken: parseResult.data.verificationToken,
         phone: parseResult.data.phone,
         fullName: parseResult.data.fullName,
+        username: parseResult.data.username,
         password: parseResult.data.password,
         acceptTerms: parseResult.data.acceptTerms,
         deviceInfo: request.headers['user-agent'],
@@ -250,45 +250,19 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
   // 6. PROTECTED USER PROFILE (ME)
   // -------------------------------------------------------------
   fastify.get('/me', async (request, reply) => {
-    const authHeader = request.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return reply.status(401).send({ error: 'Missing or malformed authorization header' });
-    }
+    const user = await authenticateRequest(request, reply);
+    if (!user) return;
 
-    const token = authHeader.substring(7);
-    try {
-      const payload = TokenService.verifyAccessToken(token);
-      const user = await db.findUserById(payload.userId);
-      if (!user) {
-        return reply.status(404).send({ error: 'User not found' });
-      }
-
-      if (!user.isActive) {
-        return reply.status(403).send({ error: 'Account is deactivated' });
-      }
-
-      // Session Invalidation on Password Reset:
-      // If access token was issued prior to a password reset (password changed after account creation), reject it immediately
-      if (user.passwordChangedAt && user.createdAt && user.passwordChangedAt.getTime() > user.createdAt.getTime()) {
-        const tokenIssuedAtMs = payload.issuedAtMs || (payload.iat ? payload.iat * 1000 : 0);
-        if (tokenIssuedAtMs < user.passwordChangedAt.getTime()) {
-          return reply.status(401).send({ error: 'Session invalidated due to password reset. Please log in again.' });
-        }
-      }
-
-
-      // Return clean user object with password hash strictly stripped
-      return reply.status(200).send({
-        user: {
-          id: user.id,
-          phoneE164: user.phoneE164,
-          fullName: user.fullName,
-          createdAt: user.createdAt,
-        },
-      });
-    } catch (err: any) {
-      return reply.status(401).send({ error: 'Invalid or expired access token' });
-    }
+    // Return clean user object with password hash strictly stripped
+    return reply.status(200).send({
+      user: {
+        id: user.id,
+        phoneE164: user.phoneE164,
+        fullName: user.fullName,
+        username: user.username ?? null,
+        createdAt: user.createdAt,
+      },
+    });
   });
 };
 
