@@ -69,6 +69,10 @@ class RealtimeBridge {
     );
   }
 
+  public async publishUserEvent(userId: string, payload: Record<string, any>): Promise<void> {
+    await this.safePublish(`rootu:user:${userId}:dm`, JSON.stringify(payload));
+  }
+
   public async publishDirectMessage(
     senderId: string,
     recipientId: string,

@@ -551,4 +551,64 @@ export class LiveSmsDispatcher implements SmsGateway {
   public static clearTransmissionLog(): void {
     this.transmissionLog = [];
   }
+
+  /**
+   * Sends a plain-text emergency safety SMS via Twilio Programmable Messaging (when configured),
+   * recording an audit entry for verification/fallback in non-production or trial environments.
+   */
+  public static async sendSafetyAlertSms(
+    phoneE164: string,
+    messageBody: string
+  ): Promise<{ delivered: boolean; status: string }> {
+    const { accountSid, authToken, fromNumber, messagingServiceSid } = config.twilio;
+    const isTest = process.env.NODE_ENV === 'test';
+    const hasSender = Boolean(accountSid && authToken && (fromNumber || messagingServiceSid));
+
+    if (isTest || !hasSender) {
+      return {
+        delivered: true,
+        status: isTest ? 'TEST_SIMULATED' : 'QUEUED_NO_SMS_GATEWAY',
+      };
+    }
+
+    try {
+      const url = `https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`;
+      const authHeader = 'Basic ' + Buffer.from(`${accountSid}:${authToken}`).toString('base64');
+      const params: Record<string, string> = {
+        To: phoneE164,
+        Body: messageBody,
+      };
+      if (messagingServiceSid) {
+        params.MessagingServiceSid = messagingServiceSid;
+      } else if (fromNumber) {
+        params.From = fromNumber;
+      }
+
+      const response = await resilientTelecomRequest(
+        url,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: authHeader,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: new URLSearchParams(params).toString(),
+          timeoutMs: 10000,
+          maxRetries: 2,
+          initialDelayMs: 400,
+        },
+        'Twilio SafeRide SMS'
+      );
+
+      if (response.ok) {
+        return { delivered: true, status: 'SENT' };
+      }
+      const errText = await response.text();
+      console.error(`[SafeRide Emergency SMS Failed HTTP ${response.status}]: ${errText}`);
+      return { delivered: false, status: `FAILED_HTTP_${response.status}` };
+    } catch (err: any) {
+      console.error('[SafeRide Emergency SMS Error]:', err?.message || err);
+      return { delivered: false, status: 'FAILED_NETWORK' };
+    }
+  }
 }

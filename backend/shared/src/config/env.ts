@@ -53,6 +53,14 @@ export interface AppConfig {
   database: {
     url?: string;
   };
+  safeRide: {
+    defaultCheckinIntervalMinutes: number;
+    reminderGraceMinutes: number;
+    schedulerTickMs: number;
+  };
+  push: {
+    fcmServerKey?: string;
+  };
 }
 
 export const config: AppConfig = {
@@ -99,6 +107,14 @@ export const config: AppConfig = {
   },
   database: {
     url: process.env.DATABASE_URL,
+  },
+  safeRide: {
+    defaultCheckinIntervalMinutes: parseInt(process.env.SAFE_RIDE_CHECKIN_MINUTES || '60', 10),
+    reminderGraceMinutes: parseInt(process.env.SAFE_RIDE_REMINDER_GRACE_MINUTES || '10', 10),
+    schedulerTickMs: parseInt(process.env.SAFE_RIDE_SCHEDULER_TICK_MS || '15000', 10),
+  },
+  push: {
+    fcmServerKey: process.env.FCM_SERVER_KEY || '',
   },
 };
 

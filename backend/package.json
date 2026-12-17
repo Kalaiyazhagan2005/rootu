@@ -8,6 +8,7 @@
     "build": "tsc",
     "start": "tsx deployables/2_core_api/src/server.ts",
     "start:gateway": "tsx deployables/1_realtime_gateway/src/server.ts",
+    "start:scheduler": "tsx deployables/4_safe_ride_scheduler/src/scheduler.ts",
     "dev": "tsx watch deployables/2_core_api/src/server.ts",
     "dev:gateway": "tsx watch deployables/1_realtime_gateway/src/server.ts",
     "migrate": "tsx shared/src/database/migrate.ts",

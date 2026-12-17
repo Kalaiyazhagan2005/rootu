@@ -175,6 +175,111 @@ export interface ChatMessageRecord {
   createdAt: Date;
 }
 
+export interface SafetyContactRecord {
+  id: string;
+  userId: string;
+  name: string;
+  phoneE164: string;
+  relationship: string;
+  isPrimary: boolean;
+  createdAt: Date;
+}
+
+export interface SafeRideContactSnapshot {
+  id: string;
+  name: string;
+  phoneE164: string;
+  relationship: string;
+}
+
+export type SafeRideStatus = 'ACTIVE' | 'REMINDER_1' | 'REMINDER_2' | 'ESCALATED' | 'COMPLETED';
+
+export interface SafeRideSessionRecord {
+  id: string;
+  userId: string;
+  status: SafeRideStatus;
+  checkinIntervalMinutes: number;
+  reminderCount: number;
+  lastCheckinAt: Date;
+  nextCheckinDueAt: Date;
+  lastReminderAt: Date | null;
+  lastLat: number | null;
+  lastLng: number | null;
+  lastLocationLabel: string | null;
+  note: string | null;
+  emergencyContacts: SafeRideContactSnapshot[];
+  escalatedAt: Date | null;
+  completedAt: Date | null;
+  createdAt: Date;
+}
+
+export interface SafeRideDispatchRecord {
+  id: string;
+  sessionId: string;
+  userId: string;
+  dispatchType: 'REMINDER_1' | 'REMINDER_2' | 'EMERGENCY_SMS' | 'SOS';
+  recipientPhoneE164: string | null;
+  messageBody: string;
+  deliveryStatus: string;
+  createdAt: Date;
+}
+
+export interface GeofenceAlarmRecord {
+  id: string;
+  userId: string;
+  placeName: string;
+  latitude: number;
+  longitude: number;
+  radiusMeters: number;
+  alarmType: string;
+  isActive: boolean;
+  triggeredAt: Date | null;
+  createdAt: Date;
+}
+
+export type PhotoPinCategory = 'SCENIC' | 'TEA_BREAK' | 'FUEL' | 'HAZARD' | 'MEETUP';
+export type PhotoPinVisibility = 'PUBLIC' | 'FRIENDS' | 'TRIP';
+
+export interface PhotoPinRecord {
+  id: string;
+  userId: string;
+  authorName: string;
+  authorUsername: string | null;
+  title: string;
+  caption: string | null;
+  category: PhotoPinCategory;
+  latitude: number;
+  longitude: number;
+  imageUrl: string | null;
+  visibility: PhotoPinVisibility;
+  tripId: string | null;
+  status: 'ACTIVE' | 'HIDDEN';
+  distanceKm?: number | null;
+  createdAt: Date;
+}
+
+export interface DevicePushTokenRecord {
+  id: string;
+  userId: string;
+  platform: 'ANDROID' | 'IOS' | 'WEB';
+  pushToken: string;
+  isActive: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface UserNotificationRecord {
+  id: string;
+  userId: string;
+  category: string;
+  title: string;
+  body: string;
+  data: Record<string, any>;
+  deliveryStatus: string;
+  readAt: Date | null;
+  createdAt: Date;
+}
+
 /**
  * Enterprise Production PostgreSQL Database Store with In-Memory Test Fallback.
  * Ensures strict ACID transactions, parameterized SQL injection immunity,
@@ -199,6 +304,14 @@ export class DatabaseStore {
   private strangerTrips = new Map<string, StrangerTripRecord>();
   private strangerTripRequests = new Map<string, StrangerTripRequestRecord>(); // key: `${tripId}:${requesterId}`
   private strangerTripReports: StrangerTripReportRecord[] = [];
+  private safetyContacts = new Map<string, SafetyContactRecord>();
+  private safeRideSessions = new Map<string, SafeRideSessionRecord>();
+  private safeRideDispatches: SafeRideDispatchRecord[] = [];
+  private geofenceAlarms = new Map<string, GeofenceAlarmRecord>();
+  private photoPins = new Map<string, PhotoPinRecord>();
+  private photoPinReports = new Map<string, Set<string>>(); // pinId -> Set<reporterId>
+  private pushTokens = new Map<string, DevicePushTokenRecord>(); // `${userId}:${token}` -> rec
+  private userNotifications: UserNotificationRecord[] = [];
 
   constructor() {
     if (config.database.url) {
@@ -422,6 +535,62 @@ export class DatabaseStore {
     this.usersById.set(user.id, user);
     this.usersByPhone.set(user.phoneE164, user);
     return { ...user };
+  }
+
+  public async updateUserFullName(userId: string, fullName: string): Promise<UserRecord | undefined> {
+    const clean = fullName.trim();
+    if (this.pool) {
+      const res = await this.pool.query(
+        `UPDATE users SET full_name = $2, updated_at = NOW() WHERE id = $1 RETURNING *`,
+        [userId, clean]
+      );
+      return res.rows.length > 0 ? this.mapUserRow(res.rows[0]) : undefined;
+    }
+    const user = this.usersById.get(userId);
+    if (!user) return undefined;
+    user.fullName = clean;
+    user.updatedAt = new Date();
+    this.usersById.set(user.id, user);
+    this.usersByPhone.set(user.phoneE164, user);
+    return { ...user };
+  }
+
+  public async deactivateUserAccount(userId: string): Promise<boolean> {
+    if (this.pool) {
+      const client = await this.pool.connect();
+      try {
+        await client.query('BEGIN');
+        const res = await client.query(
+          `UPDATE users SET is_active = FALSE, updated_at = NOW() WHERE id = $1 RETURNING id`,
+          [userId]
+        );
+        await client.query(
+          `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`,
+          [userId]
+        );
+        await client.query(
+          `UPDATE device_push_tokens SET is_active = FALSE, updated_at = NOW() WHERE user_id = $1`,
+          [userId]
+        );
+        await client.query('COMMIT');
+        return (res.rowCount || 0) > 0;
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+
+    const user = this.usersById.get(userId);
+    if (!user) return false;
+    user.isActive = false;
+    user.updatedAt = new Date();
+    await this.revokeAllUserTokens(userId);
+    for (const token of this.pushTokens.values()) {
+      if (token.userId === userId) token.isActive = false;
+    }
+    return true;
   }
 
   private isBlockedPair(userA: string, userB: string): boolean {
@@ -2344,6 +2513,926 @@ export class DatabaseStore {
     return report;
   }
 
+  // --- Safety Contacts & Safe Ride Operations ---
+
+  private mapSafetyContactRow(r: any): SafetyContactRecord {
+    return {
+      id: r.id,
+      userId: r.user_id,
+      name: r.name,
+      phoneE164: r.phone_e164,
+      relationship: r.relationship,
+      isPrimary: Boolean(r.is_primary),
+      createdAt: new Date(r.created_at),
+    };
+  }
+
+  public async listSafetyContacts(userId: string): Promise<SafetyContactRecord[]> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT * FROM safety_contacts WHERE user_id = $1 ORDER BY is_primary DESC, created_at ASC`,
+        [userId]
+      );
+      return res.rows.map((r) => this.mapSafetyContactRow(r));
+    }
+
+    return Array.from(this.safetyContacts.values())
+      .filter((c) => c.userId === userId)
+      .sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary) || a.createdAt.getTime() - b.createdAt.getTime());
+  }
+
+  public async createSafetyContact(data: {
+    userId: string;
+    name: string;
+    phoneE164: string;
+    relationship: string;
+    isPrimary: boolean;
+  }): Promise<SafetyContactRecord> {
+    if (this.pool) {
+      const client = await this.pool.connect();
+      try {
+        await client.query('BEGIN');
+        if (data.isPrimary) {
+          await client.query(
+            `UPDATE safety_contacts SET is_primary = FALSE WHERE user_id = $1`,
+            [data.userId]
+          );
+        }
+        const res = await client.query(
+          `INSERT INTO safety_contacts (user_id, name, phone_e164, relationship, is_primary)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (user_id, phone_e164)
+           DO UPDATE SET name = EXCLUDED.name, relationship = EXCLUDED.relationship, is_primary = EXCLUDED.is_primary
+           RETURNING *`,
+          [data.userId, data.name, data.phoneE164, data.relationship, data.isPrimary]
+        );
+        await client.query('COMMIT');
+        return this.mapSafetyContactRow(res.rows[0]);
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+
+    if (data.isPrimary) {
+      for (const c of this.safetyContacts.values()) {
+        if (c.userId === data.userId) c.isPrimary = false;
+      }
+    }
+    for (const existing of this.safetyContacts.values()) {
+      if (existing.userId === data.userId && existing.phoneE164 === data.phoneE164) {
+        existing.name = data.name;
+        existing.relationship = data.relationship;
+        existing.isPrimary = data.isPrimary;
+        return { ...existing };
+      }
+    }
+    const created: SafetyContactRecord = {
+      id: crypto.randomUUID(),
+      userId: data.userId,
+      name: data.name,
+      phoneE164: data.phoneE164,
+      relationship: data.relationship,
+      isPrimary: data.isPrimary,
+      createdAt: new Date(),
+    };
+    this.safetyContacts.set(created.id, created);
+    return { ...created };
+  }
+
+  public async deleteSafetyContact(contactId: string, userId: string): Promise<boolean> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `DELETE FROM safety_contacts WHERE id = $1 AND user_id = $2`,
+        [contactId, userId]
+      );
+      return (res.rowCount || 0) > 0;
+    }
+
+    const existing = this.safetyContacts.get(contactId);
+    if (!existing || existing.userId !== userId) return false;
+    this.safetyContacts.delete(contactId);
+    return true;
+  }
+
+  private mapSafeRideRow(r: any): SafeRideSessionRecord {
+    const contacts = Array.isArray(r.emergency_contacts)
+      ? r.emergency_contacts
+      : typeof r.emergency_contacts === 'string'
+        ? JSON.parse(r.emergency_contacts)
+        : [];
+    return {
+      id: r.id,
+      userId: r.user_id,
+      status: r.status,
+      checkinIntervalMinutes: Number(r.checkin_interval_minutes ?? 60),
+      reminderCount: Number(r.reminder_count ?? 0),
+      lastCheckinAt: new Date(r.last_checkin_at),
+      nextCheckinDueAt: new Date(r.next_checkin_due_at),
+      lastReminderAt: r.last_reminder_at ? new Date(r.last_reminder_at) : null,
+      lastLat: r.last_lat != null ? Number(r.last_lat) : null,
+      lastLng: r.last_lng != null ? Number(r.last_lng) : null,
+      lastLocationLabel: r.last_location_label ?? null,
+      note: r.note ?? null,
+      emergencyContacts: contacts,
+      escalatedAt: r.escalated_at ? new Date(r.escalated_at) : null,
+      completedAt: r.completed_at ? new Date(r.completed_at) : null,
+      createdAt: new Date(r.created_at),
+    };
+  }
+
+  public async createSafeRideSession(data: {
+    userId: string;
+    checkinIntervalMinutes: number;
+    nextCheckinDueAt: Date;
+    emergencyContacts: SafeRideContactSnapshot[];
+    lastLat?: number | null;
+    lastLng?: number | null;
+    lastLocationLabel?: string | null;
+    note?: string | null;
+  }): Promise<SafeRideSessionRecord> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `INSERT INTO safe_ride_sessions (
+           user_id, status, checkin_interval_minutes, reminder_count,
+           last_checkin_at, next_checkin_due_at, emergency_contacts,
+           last_lat, last_lng, last_location_label, note
+         )
+         VALUES ($1, 'ACTIVE', $2, 0, NOW(), $3, $4::jsonb, $5, $6, $7, $8)
+         RETURNING *`,
+        [
+          data.userId,
+          data.checkinIntervalMinutes,
+          data.nextCheckinDueAt,
+          JSON.stringify(data.emergencyContacts),
+          data.lastLat ?? null,
+          data.lastLng ?? null,
+          data.lastLocationLabel ?? null,
+          data.note ?? null,
+        ]
+      );
+      return this.mapSafeRideRow(res.rows[0]);
+    }
+
+    const now = new Date();
+    const record: SafeRideSessionRecord = {
+      id: crypto.randomUUID(),
+      userId: data.userId,
+      status: 'ACTIVE',
+      checkinIntervalMinutes: data.checkinIntervalMinutes,
+      reminderCount: 0,
+      lastCheckinAt: now,
+      nextCheckinDueAt: data.nextCheckinDueAt,
+      lastReminderAt: null,
+      lastLat: data.lastLat ?? null,
+      lastLng: data.lastLng ?? null,
+      lastLocationLabel: data.lastLocationLabel ?? null,
+      note: data.note ?? null,
+      emergencyContacts: data.emergencyContacts,
+      escalatedAt: null,
+      completedAt: null,
+      createdAt: now,
+    };
+    this.safeRideSessions.set(record.id, record);
+    return { ...record };
+  }
+
+  public async getActiveSafeRideSession(userId: string): Promise<SafeRideSessionRecord | undefined> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT * FROM safe_ride_sessions
+         WHERE user_id = $1 AND status IN ('ACTIVE', 'REMINDER_1', 'REMINDER_2')
+         ORDER BY created_at DESC LIMIT 1`,
+        [userId]
+      );
+      return res.rows.length > 0 ? this.mapSafeRideRow(res.rows[0]) : undefined;
+    }
+
+    return Array.from(this.safeRideSessions.values())
+      .filter((s) => s.userId === userId && ['ACTIVE', 'REMINDER_1', 'REMINDER_2'].includes(s.status))
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0];
+  }
+
+  public async listSafeRideSessions(userId: string, limit: number = 10): Promise<SafeRideSessionRecord[]> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT * FROM safe_ride_sessions WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
+        [userId, limit]
+      );
+      return res.rows.map((r) => this.mapSafeRideRow(r));
+    }
+
+    return Array.from(this.safeRideSessions.values())
+      .filter((s) => s.userId === userId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, limit);
+  }
+
+  public async checkinSafeRideSession(data: {
+    sessionId: string;
+    nextCheckinDueAt: Date;
+    lastLat?: number | null;
+    lastLng?: number | null;
+    lastLocationLabel?: string | null;
+  }): Promise<SafeRideSessionRecord | undefined> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `UPDATE safe_ride_sessions
+         SET status = 'ACTIVE',
+             reminder_count = 0,
+             last_checkin_at = NOW(),
+             next_checkin_due_at = $2,
+             last_lat = COALESCE($3, last_lat),
+             last_lng = COALESCE($4, last_lng),
+             last_location_label = COALESCE($5, last_location_label)
+         WHERE id = $1 AND status IN ('ACTIVE', 'REMINDER_1', 'REMINDER_2')
+         RETURNING *`,
+        [
+          data.sessionId,
+          data.nextCheckinDueAt,
+          data.lastLat ?? null,
+          data.lastLng ?? null,
+          data.lastLocationLabel ?? null,
+        ]
+      );
+      return res.rows.length > 0 ? this.mapSafeRideRow(res.rows[0]) : undefined;
+    }
+
+    const session = this.safeRideSessions.get(data.sessionId);
+    if (!session || !['ACTIVE', 'REMINDER_1', 'REMINDER_2'].includes(session.status)) return undefined;
+    session.status = 'ACTIVE';
+    session.reminderCount = 0;
+    session.lastCheckinAt = new Date();
+    session.nextCheckinDueAt = data.nextCheckinDueAt;
+    if (data.lastLat != null) session.lastLat = data.lastLat;
+    if (data.lastLng != null) session.lastLng = data.lastLng;
+    if (data.lastLocationLabel != null) session.lastLocationLabel = data.lastLocationLabel;
+    return { ...session };
+  }
+
+  public async stopSafeRideSession(sessionId: string, userId: string): Promise<SafeRideSessionRecord | undefined> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `UPDATE safe_ride_sessions
+         SET status = 'COMPLETED', completed_at = NOW()
+         WHERE id = $1 AND user_id = $2 AND status <> 'COMPLETED'
+         RETURNING *`,
+        [sessionId, userId]
+      );
+      return res.rows.length > 0 ? this.mapSafeRideRow(res.rows[0]) : undefined;
+    }
+
+    const session = this.safeRideSessions.get(sessionId);
+    if (!session || session.userId !== userId || session.status === 'COMPLETED') return undefined;
+    session.status = 'COMPLETED';
+    session.completedAt = new Date();
+    return { ...session };
+  }
+
+  public async listDueSafeRideSessions(now: Date): Promise<SafeRideSessionRecord[]> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT * FROM safe_ride_sessions
+         WHERE status IN ('ACTIVE', 'REMINDER_1', 'REMINDER_2')
+           AND next_checkin_due_at <= $1
+         ORDER BY next_checkin_due_at ASC
+         LIMIT 100`,
+        [now]
+      );
+      return res.rows.map((r) => this.mapSafeRideRow(r));
+    }
+
+    return Array.from(this.safeRideSessions.values()).filter(
+      (s) =>
+        ['ACTIVE', 'REMINDER_1', 'REMINDER_2'].includes(s.status) &&
+        s.nextCheckinDueAt.getTime() <= now.getTime()
+    );
+  }
+
+  public async transitionSafeRideState(
+    sessionId: string,
+    expectedStatus: SafeRideStatus,
+    nextStatus: SafeRideStatus,
+    reminderCount: number,
+    nextCheckinDueAt: Date,
+    now: Date
+  ): Promise<SafeRideSessionRecord | undefined> {
+    if (this.pool) {
+      const isEsc = nextStatus === 'ESCALATED';
+      const res = await this.pool.query(
+        `UPDATE safe_ride_sessions
+         SET status = $3,
+             reminder_count = $4,
+             last_reminder_at = CASE WHEN $5 IN ('REMINDER_1', 'REMINDER_2') THEN $7 ELSE last_reminder_at END,
+             escalated_at = CASE WHEN $6 THEN $7 ELSE escalated_at END,
+             next_checkin_due_at = $8
+         WHERE id = $1 AND status = $2
+         RETURNING *`,
+        [sessionId, expectedStatus, nextStatus, reminderCount, nextStatus, isEsc, now, nextCheckinDueAt]
+      );
+      return res.rows.length > 0 ? this.mapSafeRideRow(res.rows[0]) : undefined;
+    }
+
+    const session = this.safeRideSessions.get(sessionId);
+    if (!session || session.status !== expectedStatus) return undefined;
+    session.status = nextStatus;
+    session.reminderCount = reminderCount;
+    if (nextStatus === 'REMINDER_1' || nextStatus === 'REMINDER_2') {
+      session.lastReminderAt = now;
+    }
+    if (nextStatus === 'ESCALATED') {
+      session.escalatedAt = now;
+    }
+    session.nextCheckinDueAt = nextCheckinDueAt;
+    return { ...session };
+  }
+
+  public async forceEscalateSafeRideSession(
+    sessionId: string,
+    userId: string,
+    now: Date,
+    lat?: number | null,
+    lng?: number | null,
+    locationLabel?: string | null
+  ): Promise<SafeRideSessionRecord | undefined> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `UPDATE safe_ride_sessions
+         SET status = 'ESCALATED',
+             escalated_at = $3,
+             last_lat = COALESCE($4, last_lat),
+             last_lng = COALESCE($5, last_lng),
+             last_location_label = COALESCE($6, last_location_label)
+         WHERE id = $1 AND user_id = $2 AND status IN ('ACTIVE', 'REMINDER_1', 'REMINDER_2')
+         RETURNING *`,
+        [sessionId, userId, now, lat ?? null, lng ?? null, locationLabel ?? null]
+      );
+      return res.rows.length > 0 ? this.mapSafeRideRow(res.rows[0]) : undefined;
+    }
+
+    const session = this.safeRideSessions.get(sessionId);
+    if (
+      !session ||
+      session.userId !== userId ||
+      !['ACTIVE', 'REMINDER_1', 'REMINDER_2'].includes(session.status)
+    ) {
+      return undefined;
+    }
+    session.status = 'ESCALATED';
+    session.escalatedAt = now;
+    if (lat != null) session.lastLat = lat;
+    if (lng != null) session.lastLng = lng;
+    if (locationLabel != null) session.lastLocationLabel = locationLabel;
+    return { ...session };
+  }
+
+  public async createSafeRideDispatch(data: {
+    sessionId: string;
+    userId: string;
+    dispatchType: 'REMINDER_1' | 'REMINDER_2' | 'EMERGENCY_SMS' | 'SOS';
+    recipientPhoneE164?: string | null;
+    messageBody: string;
+    deliveryStatus: string;
+  }): Promise<SafeRideDispatchRecord> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `INSERT INTO safe_ride_dispatches (session_id, user_id, dispatch_type, recipient_phone_e164, message_body, delivery_status)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING *`,
+        [
+          data.sessionId,
+          data.userId,
+          data.dispatchType,
+          data.recipientPhoneE164 ?? null,
+          data.messageBody,
+          data.deliveryStatus,
+        ]
+      );
+      const r = res.rows[0];
+      return {
+        id: r.id,
+        sessionId: r.session_id,
+        userId: r.user_id,
+        dispatchType: r.dispatch_type,
+        recipientPhoneE164: r.recipient_phone_e164 ?? null,
+        messageBody: r.message_body,
+        deliveryStatus: r.delivery_status,
+        createdAt: new Date(r.created_at),
+      };
+    }
+
+    const rec: SafeRideDispatchRecord = {
+      id: crypto.randomUUID(),
+      sessionId: data.sessionId,
+      userId: data.userId,
+      dispatchType: data.dispatchType,
+      recipientPhoneE164: data.recipientPhoneE164 ?? null,
+      messageBody: data.messageBody,
+      deliveryStatus: data.deliveryStatus,
+      createdAt: new Date(),
+    };
+    this.safeRideDispatches.push(rec);
+    return rec;
+  }
+
+  public async listSafeRideDispatches(sessionId: string): Promise<SafeRideDispatchRecord[]> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT * FROM safe_ride_dispatches WHERE session_id = $1 ORDER BY created_at DESC`,
+        [sessionId]
+      );
+      return res.rows.map((r) => ({
+        id: r.id,
+        sessionId: r.session_id,
+        userId: r.user_id,
+        dispatchType: r.dispatch_type,
+        recipientPhoneE164: r.recipient_phone_e164 ?? null,
+        messageBody: r.message_body,
+        deliveryStatus: r.delivery_status,
+        createdAt: new Date(r.created_at),
+      }));
+    }
+
+    return this.safeRideDispatches
+      .filter((d) => d.sessionId === sessionId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  }
+
+  // --- Geofence Alarms Operations ---
+
+  private mapGeofenceRow(r: any): GeofenceAlarmRecord {
+    return {
+      id: r.id,
+      userId: r.user_id,
+      placeName: r.place_name,
+      latitude: Number(r.latitude),
+      longitude: Number(r.longitude),
+      radiusMeters: Number(r.radius_meters),
+      alarmType: r.alarm_type || 'ARRIVAL',
+      isActive: Boolean(r.is_active),
+      triggeredAt: r.triggered_at ? new Date(r.triggered_at) : null,
+      createdAt: new Date(r.created_at),
+    };
+  }
+
+  public async listGeofenceAlarms(userId: string): Promise<GeofenceAlarmRecord[]> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT * FROM geofence_alarms WHERE user_id = $1 ORDER BY created_at DESC`,
+        [userId]
+      );
+      return res.rows.map((r) => this.mapGeofenceRow(r));
+    }
+
+    return Array.from(this.geofenceAlarms.values())
+      .filter((g) => g.userId === userId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  }
+
+  public async createGeofenceAlarm(data: {
+    userId: string;
+    placeName: string;
+    latitude: number;
+    longitude: number;
+    radiusMeters: number;
+    alarmType: string;
+  }): Promise<GeofenceAlarmRecord> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `INSERT INTO geofence_alarms (user_id, place_name, latitude, longitude, radius_meters, alarm_type, is_active)
+         VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+         RETURNING *`,
+        [data.userId, data.placeName, data.latitude, data.longitude, data.radiusMeters, data.alarmType]
+      );
+      return this.mapGeofenceRow(res.rows[0]);
+    }
+
+    const rec: GeofenceAlarmRecord = {
+      id: crypto.randomUUID(),
+      userId: data.userId,
+      placeName: data.placeName,
+      latitude: data.latitude,
+      longitude: data.longitude,
+      radiusMeters: data.radiusMeters,
+      alarmType: data.alarmType,
+      isActive: true,
+      triggeredAt: null,
+      createdAt: new Date(),
+    };
+    this.geofenceAlarms.set(rec.id, rec);
+    return rec;
+  }
+
+  public async updateGeofenceAlarm(
+    alarmId: string,
+    userId: string,
+    updates: { isActive?: boolean; triggered?: boolean }
+  ): Promise<GeofenceAlarmRecord | undefined> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `UPDATE geofence_alarms
+         SET is_active = COALESCE($3, is_active),
+             triggered_at = CASE WHEN $4 THEN NOW() ELSE triggered_at END
+         WHERE id = $1 AND user_id = $2
+         RETURNING *`,
+        [alarmId, userId, updates.isActive ?? null, Boolean(updates.triggered)]
+      );
+      return res.rows.length > 0 ? this.mapGeofenceRow(res.rows[0]) : undefined;
+    }
+
+    const existing = this.geofenceAlarms.get(alarmId);
+    if (!existing || existing.userId !== userId) return undefined;
+    if (updates.isActive !== undefined) existing.isActive = updates.isActive;
+    if (updates.triggered) existing.triggeredAt = new Date();
+    return { ...existing };
+  }
+
+  public async deleteGeofenceAlarm(alarmId: string, userId: string): Promise<boolean> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `DELETE FROM geofence_alarms WHERE id = $1 AND user_id = $2`,
+        [alarmId, userId]
+      );
+      return (res.rowCount || 0) > 0;
+    }
+
+    const existing = this.geofenceAlarms.get(alarmId);
+    if (!existing || existing.userId !== userId) return false;
+    this.geofenceAlarms.delete(alarmId);
+    return true;
+  }
+
+  // --- Photo Map Pins & Community Moderation ---
+
+  private mapPhotoPinRow(r: any): PhotoPinRecord {
+    return {
+      id: r.id,
+      userId: r.user_id,
+      authorName: r.author_name || 'Rider',
+      authorUsername: r.author_username ?? null,
+      title: r.title,
+      caption: r.caption ?? null,
+      category: r.category,
+      latitude: Number(r.latitude),
+      longitude: Number(r.longitude),
+      imageUrl: r.image_url ?? null,
+      visibility: r.visibility,
+      tripId: r.trip_id ?? null,
+      status: r.status,
+      distanceKm: r.distance_km != null ? Math.round(Number(r.distance_km) * 100) / 100 : null,
+      createdAt: new Date(r.created_at),
+    };
+  }
+
+  public async createPhotoPin(data: {
+    userId: string;
+    title: string;
+    caption?: string | null;
+    category: PhotoPinCategory;
+    latitude: number;
+    longitude: number;
+    imageUrl?: string | null;
+    visibility: PhotoPinVisibility;
+    tripId?: string | null;
+  }): Promise<PhotoPinRecord> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `WITH inserted AS (
+           INSERT INTO photo_pins (user_id, title, caption, category, latitude, longitude, image_url, visibility, trip_id, status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'ACTIVE')
+           RETURNING *
+         )
+         SELECT i.*, u.full_name AS author_name, u.username AS author_username, NULL::float8 AS distance_km
+         FROM inserted i
+         INNER JOIN users u ON u.id = i.user_id`,
+        [
+          data.userId,
+          data.title,
+          data.caption ?? null,
+          data.category,
+          data.latitude,
+          data.longitude,
+          data.imageUrl ?? null,
+          data.visibility,
+          data.tripId ?? null,
+        ]
+      );
+      return this.mapPhotoPinRow(res.rows[0]);
+    }
+
+    const author = this.usersById.get(data.userId);
+    const pin: PhotoPinRecord = {
+      id: crypto.randomUUID(),
+      userId: data.userId,
+      authorName: author?.fullName || 'Rider',
+      authorUsername: author?.username ?? null,
+      title: data.title,
+      caption: data.caption ?? null,
+      category: data.category,
+      latitude: data.latitude,
+      longitude: data.longitude,
+      imageUrl: data.imageUrl ?? null,
+      visibility: data.visibility,
+      tripId: data.tripId ?? null,
+      status: 'ACTIVE',
+      distanceKm: null,
+      createdAt: new Date(),
+    };
+    this.photoPins.set(pin.id, pin);
+    return pin;
+  }
+
+  public async listNearbyPhotoPins(
+    viewerId: string,
+    lat: number,
+    lng: number,
+    radiusKm: number
+  ): Promise<PhotoPinRecord[]> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `WITH candidate_pins AS (
+           SELECT p.*, u.full_name AS author_name, u.username AS author_username,
+                  (6371 * 2 * ASIN(SQRT(
+                    POWER(SIN(RADIANS((p.latitude - $2) / 2)), 2) +
+                    COS(RADIANS($2)) * COS(RADIANS(p.latitude)) *
+                    POWER(SIN(RADIANS((p.longitude - $3) / 2)), 2)
+                  ))) AS distance_km
+           FROM photo_pins p
+           INNER JOIN users u ON u.id = p.user_id
+           WHERE p.status = 'ACTIVE'
+             AND (
+               p.user_id = $1
+               OR p.visibility = 'PUBLIC'
+               OR (p.visibility = 'FRIENDS' AND EXISTS (
+                 SELECT 1 FROM friendships f
+                 WHERE f.status = 'ACCEPTED'
+                   AND ((f.requester_id = $1 AND f.addressee_id = p.user_id)
+                     OR (f.requester_id = p.user_id AND f.addressee_id = $1))
+               ))
+               OR (p.visibility = 'TRIP' AND p.trip_id IS NOT NULL AND EXISTS (
+                 SELECT 1 FROM trip_members tm WHERE tm.trip_id = p.trip_id AND tm.user_id = $1
+               ))
+             )
+         )
+         SELECT * FROM candidate_pins
+         WHERE distance_km <= $4
+         ORDER BY distance_km ASC, created_at DESC
+         LIMIT 100`,
+        [viewerId, lat, lng, radiusKm]
+      );
+      return res.rows.map((r) => this.mapPhotoPinRow(r));
+    }
+
+    const out: PhotoPinRecord[] = [];
+    for (const p of this.photoPins.values()) {
+      if (p.status !== 'ACTIVE') continue;
+      let visible = p.userId === viewerId || p.visibility === 'PUBLIC';
+      if (!visible && p.visibility === 'FRIENDS') {
+        const f = this.friendships.get(DatabaseStore.makeDmPairKey(viewerId, p.userId));
+        visible = f?.status === 'ACCEPTED';
+      }
+      if (!visible && p.visibility === 'TRIP' && p.tripId) {
+        const members = this.tripMembers.get(p.tripId) || [];
+        visible = members.some((m) => m.userId === viewerId);
+      }
+      if (!visible) continue;
+      const dist = DatabaseStore.haversineKm(lat, lng, p.latitude, p.longitude);
+      if (dist <= radiusKm) {
+        out.push({ ...p, distanceKm: Math.round(dist * 100) / 100 });
+      }
+    }
+    return out.sort((a, b) => (a.distanceKm ?? 0) - (b.distanceKm ?? 0));
+  }
+
+  public async deletePhotoPin(pinId: string, userId: string): Promise<'DELETED' | 'FORBIDDEN' | 'NOT_FOUND'> {
+    if (this.pool) {
+      const check = await this.pool.query(`SELECT user_id FROM photo_pins WHERE id = $1`, [pinId]);
+      if (check.rows.length === 0) return 'NOT_FOUND';
+      if (check.rows[0].user_id !== userId) return 'FORBIDDEN';
+      await this.pool.query(`DELETE FROM photo_pins WHERE id = $1`, [pinId]);
+      return 'DELETED';
+    }
+
+    const existing = this.photoPins.get(pinId);
+    if (!existing) return 'NOT_FOUND';
+    if (existing.userId !== userId) return 'FORBIDDEN';
+    this.photoPins.delete(pinId);
+    return 'DELETED';
+  }
+
+  public async reportPhotoPin(
+    pinId: string,
+    reporterId: string,
+    reason: string,
+    autoHideThreshold: number = 3
+  ): Promise<{ exists: boolean; hidden: boolean }> {
+    if (this.pool) {
+      const pinCheck = await this.pool.query(`SELECT id FROM photo_pins WHERE id = $1`, [pinId]);
+      if (pinCheck.rows.length === 0) return { exists: false, hidden: false };
+      await this.pool.query(
+        `INSERT INTO photo_pin_reports (pin_id, reporter_id, reason)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (pin_id, reporter_id) DO NOTHING`,
+        [pinId, reporterId, reason]
+      );
+      const countRes = await this.pool.query(
+        `SELECT COUNT(*)::int AS cnt FROM photo_pin_reports WHERE pin_id = $1`,
+        [pinId]
+      );
+      const cnt = Number(countRes.rows[0]?.cnt ?? 0);
+      if (cnt >= autoHideThreshold) {
+        await this.pool.query(`UPDATE photo_pins SET status = 'HIDDEN' WHERE id = $1`, [pinId]);
+        return { exists: true, hidden: true };
+      }
+      return { exists: true, hidden: false };
+    }
+
+    const pin = this.photoPins.get(pinId);
+    if (!pin) return { exists: false, hidden: false };
+    const reporters = this.photoPinReports.get(pinId) || new Set<string>();
+    reporters.add(reporterId);
+    this.photoPinReports.set(pinId, reporters);
+    if (reporters.size >= autoHideThreshold) {
+      pin.status = 'HIDDEN';
+      return { exists: true, hidden: true };
+    }
+    return { exists: true, hidden: false };
+  }
+
+  // --- Device Push Tokens & Notification Feed ---
+
+  public async upsertPushToken(
+    userId: string,
+    platform: 'ANDROID' | 'IOS' | 'WEB',
+    pushToken: string
+  ): Promise<DevicePushTokenRecord> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `INSERT INTO device_push_tokens (user_id, platform, push_token, is_active, updated_at)
+         VALUES ($1, $2, $3, TRUE, NOW())
+         ON CONFLICT (user_id, push_token)
+         DO UPDATE SET platform = EXCLUDED.platform, is_active = TRUE, updated_at = NOW()
+         RETURNING *`,
+        [userId, platform, pushToken]
+      );
+      const r = res.rows[0];
+      return {
+        id: r.id,
+        userId: r.user_id,
+        platform: r.platform,
+        pushToken: r.push_token,
+        isActive: Boolean(r.is_active),
+        createdAt: new Date(r.created_at),
+        updatedAt: new Date(r.updated_at),
+      };
+    }
+
+    const key = `${userId}:${pushToken}`;
+    const existing = this.pushTokens.get(key);
+    const now = new Date();
+    if (existing) {
+      existing.platform = platform;
+      existing.isActive = true;
+      existing.updatedAt = now;
+      return { ...existing };
+    }
+    const rec: DevicePushTokenRecord = {
+      id: crypto.randomUUID(),
+      userId,
+      platform,
+      pushToken,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.pushTokens.set(key, rec);
+    return { ...rec };
+  }
+
+  public async deactivatePushToken(userId: string, pushToken: string): Promise<void> {
+    if (this.pool) {
+      await this.pool.query(
+        `UPDATE device_push_tokens SET is_active = FALSE, updated_at = NOW() WHERE user_id = $1 AND push_token = $2`,
+        [userId, pushToken]
+      );
+      return;
+    }
+    const existing = this.pushTokens.get(`${userId}:${pushToken}`);
+    if (existing) existing.isActive = false;
+  }
+
+  public async listActivePushTokens(userId: string): Promise<DevicePushTokenRecord[]> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT * FROM device_push_tokens WHERE user_id = $1 AND is_active = TRUE`,
+        [userId]
+      );
+      return res.rows.map((r) => ({
+        id: r.id,
+        userId: r.user_id,
+        platform: r.platform,
+        pushToken: r.push_token,
+        isActive: Boolean(r.is_active),
+        createdAt: new Date(r.created_at),
+        updatedAt: new Date(r.updated_at),
+      }));
+    }
+    return Array.from(this.pushTokens.values()).filter((t) => t.userId === userId && t.isActive);
+  }
+
+  public async createUserNotification(data: {
+    userId: string;
+    category: string;
+    title: string;
+    body: string;
+    data?: Record<string, any>;
+    deliveryStatus: string;
+  }): Promise<UserNotificationRecord> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `INSERT INTO user_notifications (user_id, category, title, body, data, delivery_status)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+         RETURNING *`,
+        [
+          data.userId,
+          data.category,
+          data.title,
+          data.body,
+          JSON.stringify(data.data ?? {}),
+          data.deliveryStatus,
+        ]
+      );
+      const r = res.rows[0];
+      return {
+        id: r.id,
+        userId: r.user_id,
+        category: r.category,
+        title: r.title,
+        body: r.body,
+        data: r.data ?? {},
+        deliveryStatus: r.delivery_status,
+        readAt: r.read_at ? new Date(r.read_at) : null,
+        createdAt: new Date(r.created_at),
+      };
+    }
+
+    const rec: UserNotificationRecord = {
+      id: crypto.randomUUID(),
+      userId: data.userId,
+      category: data.category,
+      title: data.title,
+      body: data.body,
+      data: data.data ?? {},
+      deliveryStatus: data.deliveryStatus,
+      readAt: null,
+      createdAt: new Date(),
+    };
+    this.userNotifications.push(rec);
+    return rec;
+  }
+
+  public async listUserNotifications(userId: string, limit: number = 30): Promise<UserNotificationRecord[]> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT * FROM user_notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
+        [userId, limit]
+      );
+      return res.rows.map((r) => ({
+        id: r.id,
+        userId: r.user_id,
+        category: r.category,
+        title: r.title,
+        body: r.body,
+        data: r.data ?? {},
+        deliveryStatus: r.delivery_status,
+        readAt: r.read_at ? new Date(r.read_at) : null,
+        createdAt: new Date(r.created_at),
+      }));
+    }
+
+    return this.userNotifications
+      .filter((n) => n.userId === userId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, limit);
+  }
+
+  public async markNotificationRead(notificationId: string, userId: string): Promise<boolean> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `UPDATE user_notifications SET read_at = NOW() WHERE id = $1 AND user_id = $2`,
+        [notificationId, userId]
+      );
+      return (res.rowCount || 0) > 0;
+    }
+
+    const found = this.userNotifications.find((n) => n.id === notificationId && n.userId === userId);
+    if (!found) return false;
+    found.readAt = new Date();
+    return true;
+  }
+
   public async clearAll(): Promise<void> {
     if (this.pool) {
       try {
@@ -2362,6 +3451,14 @@ export class DatabaseStore {
             stranger_trip_reports,
             stranger_trip_requests,
             stranger_trips,
+            safety_contacts,
+            safe_ride_dispatches,
+            safe_ride_sessions,
+            geofence_alarms,
+            photo_pin_reports,
+            photo_pins,
+            device_push_tokens,
+            user_notifications,
             breadcrumbs
           CASCADE;
         `);
@@ -2385,6 +3482,14 @@ export class DatabaseStore {
     this.strangerTrips.clear();
     this.strangerTripRequests.clear();
     this.strangerTripReports = [];
+    this.safetyContacts.clear();
+    this.safeRideSessions.clear();
+    this.safeRideDispatches = [];
+    this.geofenceAlarms.clear();
+    this.photoPins.clear();
+    this.photoPinReports.clear();
+    this.pushTokens.clear();
+    this.userNotifications = [];
   }
 
   public async close(): Promise<void> {

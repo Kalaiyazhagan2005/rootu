@@ -9,7 +9,17 @@ import { friendsRoutes } from './routes/friends.routes';
 import { tripsRoutes } from './routes/trips.routes';
 import { chatRoutes } from './routes/chat.routes';
 import { strangerTripsRoutes } from './routes/stranger_trips.routes';
+import { safetyContactsRoutes } from './routes/safety_contacts.routes';
+import { safeRideRoutes } from './routes/safe_ride.routes';
+import { placesRoutes } from './routes/places.routes';
+import {
+  geofencesRoutes,
+  notificationsRoutes,
+  photoPinsRoutes,
+  profileRoutes,
+} from './routes/platform_features.routes';
 import { tripsService } from '../../../shared/src/services/trips.service';
+import { safeRideScheduler } from '../../4_safe_ride_scheduler/src/scheduler';
 
 function escapeHtml(text: string): string {
   return text
@@ -56,6 +66,13 @@ export function buildApp(): FastifyInstance {
   app.register(tripsRoutes, { prefix: '/api/v1/trips' });
   app.register(chatRoutes, { prefix: '/api/v1/chat' });
   app.register(strangerTripsRoutes, { prefix: '/api/v1/stranger-trips' });
+  app.register(safetyContactsRoutes, { prefix: '/api/v1/safety-contacts' });
+  app.register(safeRideRoutes, { prefix: '/api/v1/safe-ride' });
+  app.register(placesRoutes, { prefix: '/api/v1/places' });
+  app.register(geofencesRoutes, { prefix: '/api/v1/geofences' });
+  app.register(photoPinsRoutes, { prefix: '/api/v1/pins' });
+  app.register(notificationsRoutes, { prefix: '/api/v1/notifications' });
+  app.register(profileRoutes, { prefix: '/api/v1/profile' });
 
   // Public invite landing page for friends who do not yet have the RootU app installed
   app.get('/join/:code', async (request, reply) => {
@@ -98,6 +115,7 @@ export async function startServer() {
       port: config.port,
       host: config.host,
     });
+    safeRideScheduler.start();
     console.log(`[RootU Core API] Server listening on ${address}`);
   } catch (err) {
     console.error('[RootU Core API] Failed to start server:', err);
