@@ -43,6 +43,32 @@ class RealtimeBridge {
     );
   }
 
+  public async publishStrangerTripChat(strangerTripId: string, msg: ChatMessageRecord): Promise<void> {
+    await this.safePublish(
+      `rootu:stranger_trip:${strangerTripId}:chat`,
+      JSON.stringify({
+        type: 'chat:stranger_message',
+        strangerTripId,
+        message: msg,
+      })
+    );
+  }
+
+  public async publishStrangerTripUserRemoved(
+    strangerTripId: string,
+    targetUserId: string
+  ): Promise<void> {
+    await this.safePublish(
+      `rootu:stranger_trip:${strangerTripId}:alerts`,
+      JSON.stringify({
+        type: 'stranger_trip:member_removed',
+        strangerTripId,
+        targetUserId,
+        timestamp: Date.now(),
+      })
+    );
+  }
+
   public async publishDirectMessage(
     senderId: string,
     recipientId: string,

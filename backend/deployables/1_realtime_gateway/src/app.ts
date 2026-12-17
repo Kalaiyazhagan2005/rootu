@@ -20,8 +20,11 @@ import {
   TeaBreakSchema,
   ChatTripSendSchema,
   ChatDmSendSchema,
+  StrangerTripRoomSchema,
+  ChatStrangerSendSchema,
 } from '../ingest/telemetry.schemas';
 import { chatService } from '../../../shared/src/services/chat.service';
+import { strangerTripsService } from '../../../shared/src/services/stranger_trips.service';
 import { GatewayStats } from './types';
 
 export interface GatewayAppOptions {
@@ -487,6 +490,86 @@ export class RealtimeGatewayApp {
             type: 'error',
             code: err.status === 403 ? 'FORBIDDEN' : 'CHAT_ERROR',
             message: err.message || 'Failed to send direct message',
+          });
+        }
+        break;
+      }
+
+      case 'stranger_trip:join': {
+        const parse = StrangerTripRoomSchema.safeParse(message);
+        if (!parse.success) {
+          this.connectionManager.sendSafe(socket, {
+            type: 'error',
+            code: 'VALIDATION_ERROR',
+            message: parse.error.issues[0].message,
+          });
+          return;
+        }
+
+        const res = await this.roomManager.joinStrangerTrip(parse.data.strangerTripId, context);
+        if (!res.success) {
+          this.connectionManager.sendSafe(socket, {
+            type: 'stranger_trip:join_error',
+            strangerTripId: parse.data.strangerTripId,
+            error: res.error,
+          });
+          return;
+        }
+
+        this.connectionManager.sendSafe(socket, {
+          type: 'stranger_trip:joined',
+          strangerTripId: parse.data.strangerTripId,
+        });
+        break;
+      }
+
+      case 'stranger_trip:leave': {
+        const parse = StrangerTripRoomSchema.safeParse(message);
+        if (!parse.success) {
+          this.connectionManager.sendSafe(socket, {
+            type: 'error',
+            code: 'VALIDATION_ERROR',
+            message: parse.error.issues[0].message,
+          });
+          return;
+        }
+
+        await this.roomManager.leaveStrangerTrip(parse.data.strangerTripId, socket);
+        this.connectionManager.sendSafe(socket, {
+          type: 'stranger_trip:left',
+          strangerTripId: parse.data.strangerTripId,
+        });
+        break;
+      }
+
+      case 'chat:stranger_send': {
+        const parse = ChatStrangerSendSchema.safeParse(message);
+        if (!parse.success) {
+          this.connectionManager.sendSafe(socket, {
+            type: 'error',
+            code: 'VALIDATION_ERROR',
+            message: parse.error.issues[0].message,
+          });
+          return;
+        }
+
+        try {
+          const saved = await strangerTripsService.saveChatMessage(
+            parse.data.strangerTripId,
+            context.userId,
+            parse.data.body
+          );
+          await this.roomManager.publishStrangerTripChatMessage(parse.data.strangerTripId, saved);
+          this.connectionManager.sendSafe(socket, {
+            type: 'chat:stranger_ack',
+            strangerTripId: parse.data.strangerTripId,
+            messageId: saved.id,
+          });
+        } catch (err: any) {
+          this.connectionManager.sendSafe(socket, {
+            type: 'error',
+            code: err.statusCode === 403 ? 'FORBIDDEN' : 'CHAT_ERROR',
+            message: err.message || 'Failed to send stranger trip chat message',
           });
         }
         break;

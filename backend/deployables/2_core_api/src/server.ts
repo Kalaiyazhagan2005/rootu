@@ -8,6 +8,7 @@ import { authRoutes } from './routes/auth.routes';
 import { friendsRoutes } from './routes/friends.routes';
 import { tripsRoutes } from './routes/trips.routes';
 import { chatRoutes } from './routes/chat.routes';
+import { strangerTripsRoutes } from './routes/stranger_trips.routes';
 import { tripsService } from '../../../shared/src/services/trips.service';
 
 function escapeHtml(text: string): string {
@@ -54,6 +55,7 @@ export function buildApp(): FastifyInstance {
   app.register(friendsRoutes, { prefix: '/api/v1/friends' });
   app.register(tripsRoutes, { prefix: '/api/v1/trips' });
   app.register(chatRoutes, { prefix: '/api/v1/chat' });
+  app.register(strangerTripsRoutes, { prefix: '/api/v1/stranger-trips' });
 
   // Public invite landing page for friends who do not yet have the RootU app installed
   app.get('/join/:code', async (request, reply) => {

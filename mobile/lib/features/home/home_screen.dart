@@ -3,6 +3,7 @@ import '../../core/theme/app_theme.dart';
 import '../auth/login_screen.dart';
 import '../convoy/group_trips_hub_screen.dart';
 import '../map/map_screen.dart';
+import '../stranger_trip/stranger_trips_screen.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
@@ -180,6 +181,14 @@ class HomeScreen extends StatelessWidget {
               title: 'Stranger Trip Discovery',
               subtitle: 'Match with 18+ verified travelers along overlapping routes',
               badge: 'Double Opt-In',
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const StrangerTripsScreen(),
+                  ),
+                );
+              },
             ),
             const SizedBox(height: 30),
           ],

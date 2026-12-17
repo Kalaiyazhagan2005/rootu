@@ -463,14 +463,16 @@ class RealtimeChatSocket {
   final _messageController = StreamController<Map<String, dynamic>>.broadcast();
   Timer? _reconnectTimer;
   String? _tripId;
+  String? _strangerTripId;
   bool _disposed = false;
   bool _hasConnectedBefore = false;
   int _retryAttempt = 0;
 
   Stream<Map<String, dynamic>> get events => _messageController.stream;
 
-  Future<void> connect({String? tripId}) async {
+  Future<void> connect({String? tripId, String? strangerTripId}) async {
     _tripId = tripId;
+    _strangerTripId = strangerTripId;
     await _openSocket();
   }
 
@@ -506,6 +508,9 @@ class RealtimeChatSocket {
 
       if (_tripId != null && _socket != null) {
         _socket!.add(jsonEncode({'type': 'trip:join', 'tripId': _tripId}));
+      }
+      if (_strangerTripId != null && _socket != null) {
+        _socket!.add(jsonEncode({'type': 'stranger_trip:join', 'strangerTripId': _strangerTripId}));
       }
       if (isReconnect && !_messageController.isClosed) {
         _messageController.add({'type': 'ws:reconnected'});

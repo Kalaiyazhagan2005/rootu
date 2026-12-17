@@ -81,3 +81,16 @@ export const ChatDmSendSchema = z.object({
     .max(2000, 'Message cannot exceed 2000 characters'),
 });
 
+export const StrangerTripRoomSchema = z.object({
+  strangerTripId: z.string().uuid('Invalid Stranger Trip UUID'),
+});
+
+export const ChatStrangerSendSchema = z.object({
+  strangerTripId: z.string().uuid('Invalid Stranger Trip UUID'),
+  body: z
+    .string()
+    .trim()
+    .min(1, 'Message cannot be empty')
+    .max(2000, 'Message cannot exceed 2000 characters'),
+});
+

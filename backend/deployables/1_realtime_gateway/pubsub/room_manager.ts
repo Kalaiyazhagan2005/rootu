@@ -9,6 +9,8 @@ export type RoomEmptyListener = (tripId: string) => Promise<void> | void;
 export class RoomManager {
   private tripRooms = new Map<string, Set<WebSocket>>();
   private socketTrips = new Map<WebSocket, Set<string>>();
+  private strangerTripRooms = new Map<string, Set<WebSocket>>();
+  private socketStrangerTrips = new Map<WebSocket, Set<string>>();
   private socketUsers = new Map<WebSocket, string>();
   private socketContexts = new Map<WebSocket, ClientContext>();
   private subscribedChannels = new Set<string>();
@@ -239,6 +241,137 @@ export class RoomManager {
     for (const tripId of trips) {
       await this.leaveTrip(tripId, context);
     }
+    const strangerTrips = Array.from(this.socketStrangerTrips.get(socket) ?? []);
+    for (const strangerTripId of strangerTrips) {
+      await this.leaveStrangerTrip(strangerTripId, socket);
+    }
+  }
+
+  public async joinStrangerTrip(
+    strangerTripId: string,
+    context: ClientContext
+  ): Promise<{ success: boolean; error?: string }> {
+    const { socket, userId } = context;
+
+    const trip = await db.findStrangerTripById(strangerTripId, userId);
+    if (!trip) {
+      return { success: false, error: 'Stranger trip does not exist' };
+    }
+
+    const allowed = await db.isStrangerTripParticipant(strangerTripId, userId);
+    if (!allowed) {
+      return { success: false, error: 'Double Opt-In required to join this Stranger Trip chat' };
+    }
+
+    let roomSockets = this.strangerTripRooms.get(strangerTripId);
+    if (!roomSockets) {
+      roomSockets = new Set();
+      this.strangerTripRooms.set(strangerTripId, roomSockets);
+    }
+    roomSockets.add(socket);
+
+    let socketSet = this.socketStrangerTrips.get(socket);
+    if (!socketSet) {
+      socketSet = new Set();
+      this.socketStrangerTrips.set(socket, socketSet);
+    }
+    socketSet.add(strangerTripId);
+    this.socketUsers.set(socket, userId);
+    this.socketContexts.set(socket, context);
+
+    const chatChannel = `rootu:stranger_trip:${strangerTripId}:chat`;
+    if (!this.subscribedChannels.has(chatChannel)) {
+      this.subscribedChannels.add(chatChannel);
+      await this.redisManager.subscribe(chatChannel, (message) => {
+        this.broadcastRawToStrangerTrip(strangerTripId, message);
+      });
+    }
+
+    const alertChannel = `rootu:stranger_trip:${strangerTripId}:alerts`;
+    if (!this.subscribedChannels.has(alertChannel)) {
+      this.subscribedChannels.add(alertChannel);
+      await this.redisManager.subscribe(alertChannel, (message) => {
+        try {
+          const parsed = JSON.parse(message);
+          if (parsed.type === 'stranger_trip:member_removed' && parsed.targetUserId) {
+            this.evictUserFromStrangerTrip(strangerTripId, parsed.targetUserId).catch(() => {});
+          }
+        } catch {}
+      });
+    }
+
+    return { success: true };
+  }
+
+  public async leaveStrangerTrip(strangerTripId: string, socket: WebSocket): Promise<void> {
+    const roomSockets = this.strangerTripRooms.get(strangerTripId);
+    if (roomSockets) {
+      roomSockets.delete(socket);
+      if (roomSockets.size === 0) {
+        this.strangerTripRooms.delete(strangerTripId);
+        for (const ch of [
+          `rootu:stranger_trip:${strangerTripId}:chat`,
+          `rootu:stranger_trip:${strangerTripId}:alerts`,
+        ]) {
+          if (this.subscribedChannels.has(ch)) {
+            this.subscribedChannels.delete(ch);
+            await this.redisManager.unsubscribe(ch);
+          }
+        }
+      }
+    }
+
+    const socketSet = this.socketStrangerTrips.get(socket);
+    if (socketSet) {
+      socketSet.delete(strangerTripId);
+      if (socketSet.size === 0) {
+        this.socketStrangerTrips.delete(socket);
+      }
+    }
+  }
+
+  public async evictUserFromStrangerTrip(strangerTripId: string, targetUserId: string): Promise<void> {
+    const roomSockets = this.strangerTripRooms.get(strangerTripId);
+    if (!roomSockets) return;
+
+    const targets = Array.from(roomSockets).filter((sock) => this.socketUsers.get(sock) === targetUserId);
+    for (const sock of targets) {
+      await this.leaveStrangerTrip(strangerTripId, sock);
+      if (sock.readyState === WebSocket.OPEN) {
+        try {
+          sock.send(
+            JSON.stringify({
+              type: 'stranger_trip:removed',
+              strangerTripId,
+              message: 'You no longer have access to this Stranger Trip.',
+            })
+          );
+        } catch {}
+      }
+    }
+  }
+
+  private broadcastRawToStrangerTrip(strangerTripId: string, message: string): void {
+    const roomSockets = this.strangerTripRooms.get(strangerTripId);
+    if (!roomSockets) return;
+    for (const sock of roomSockets) {
+      if (sock.readyState === WebSocket.OPEN) {
+        try {
+          sock.send(message);
+        } catch {}
+      }
+    }
+  }
+
+  public async publishStrangerTripChatMessage(strangerTripId: string, payload: any): Promise<void> {
+    await this.redisManager.publish(
+      `rootu:stranger_trip:${strangerTripId}:chat`,
+      JSON.stringify({
+        type: 'chat:stranger_message',
+        strangerTripId,
+        message: payload,
+      })
+    );
   }
 
   public async publishLocation(

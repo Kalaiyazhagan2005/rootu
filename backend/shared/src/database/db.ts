@@ -108,10 +108,64 @@ export interface FriendWithProfile {
   updatedAt: Date;
 }
 
+export type StrangerTripVehicleType = 'BIKE' | 'CAR' | 'OTHER';
+export type StrangerTripStatus = 'OPEN' | 'FULL' | 'STARTED' | 'COMPLETED' | 'CANCELLED';
+export type StrangerTripRequestStatus = 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'BLOCKED';
+
+export interface StrangerTripRecord {
+  id: string;
+  hostId: string;
+  title: string;
+  meetName: string;
+  meetLat: number;
+  meetLng: number;
+  destName: string;
+  destLat: number;
+  destLng: number;
+  departureAt: Date;
+  maxSeats: number;
+  vehicleType: StrangerTripVehicleType;
+  notes: string | null;
+  status: StrangerTripStatus;
+  createdAt: Date;
+}
+
+export interface StrangerTripWithHostRecord extends StrangerTripRecord {
+  hostName: string;
+  hostUsername: string | null;
+  acceptedCount: number;
+  myRequestStatus: StrangerTripRequestStatus | null;
+  distanceKm: number | null;
+}
+
+export interface StrangerTripRequestRecord {
+  id: string;
+  strangerTripId: string;
+  requesterId: string;
+  note: string | null;
+  status: StrangerTripRequestStatus;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface StrangerTripRequestWithUserRecord extends StrangerTripRequestRecord {
+  requesterName: string;
+  requesterUsername: string | null;
+}
+
+export interface StrangerTripReportRecord {
+  id: string;
+  strangerTripId: string;
+  reporterId: string;
+  reason: string;
+  createdAt: Date;
+}
+
 export interface ChatMessageRecord {
   id: string;
-  roomType: 'TRIP' | 'DM';
+  roomType: 'TRIP' | 'DM' | 'STRANGER_TRIP';
   tripId: string | null;
+  strangerTripId?: string | null;
   dmPairKey: string | null;
   senderId: string;
   senderName: string;
@@ -142,6 +196,9 @@ export class DatabaseStore {
   private tripMembers = new Map<string, TripMemberRecord[]>(); // key: tripId
   private friendships = new Map<string, FriendshipRecord>(); // key: sorted pair key
   private chatMessages: ChatMessageRecord[] = [];
+  private strangerTrips = new Map<string, StrangerTripRecord>();
+  private strangerTripRequests = new Map<string, StrangerTripRequestRecord>(); // key: `${tripId}:${requesterId}`
+  private strangerTripReports: StrangerTripReportRecord[] = [];
 
   constructor() {
     if (config.database.url) {
@@ -1630,6 +1687,7 @@ export class DatabaseStore {
       id: r.id,
       roomType: r.room_type,
       tripId: r.trip_id,
+      strangerTripId: r.stranger_trip_id ?? null,
       dmPairKey: r.dm_pair_key,
       senderId: r.sender_id,
       senderName: r.sender_name,
@@ -1641,8 +1699,9 @@ export class DatabaseStore {
   }
 
   public async createChatMessage(data: {
-    roomType: 'TRIP' | 'DM';
+    roomType: 'TRIP' | 'DM' | 'STRANGER_TRIP';
     tripId?: string | null;
+    strangerTripId?: string | null;
     dmPairKey?: string | null;
     senderId: string;
     messageType?: 'TEXT' | 'SYSTEM' | 'INVITE';
@@ -1654,9 +1713,9 @@ export class DatabaseStore {
     if (this.pool) {
       const res = await this.pool.query(
         `WITH inserted AS (
-           INSERT INTO chat_messages (room_type, trip_id, dm_pair_key, sender_id, message_type, body)
-           VALUES ($1, $2, $3, $4, $5, $6)
-           RETURNING id, room_type, trip_id, dm_pair_key, sender_id, message_type, body, created_at
+           INSERT INTO chat_messages (room_type, trip_id, stranger_trip_id, dm_pair_key, sender_id, message_type, body)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING id, room_type, trip_id, stranger_trip_id, dm_pair_key, sender_id, message_type, body, created_at
          )
          SELECT i.*, u.full_name AS sender_name, u.username AS sender_username
          FROM inserted i
@@ -1664,6 +1723,7 @@ export class DatabaseStore {
         [
           data.roomType,
           data.tripId ?? null,
+          data.strangerTripId ?? null,
           data.dmPairKey ?? null,
           data.senderId,
           msgType,
@@ -1678,6 +1738,7 @@ export class DatabaseStore {
       id: crypto.randomUUID(),
       roomType: data.roomType,
       tripId: data.tripId ?? null,
+      strangerTripId: data.strangerTripId ?? null,
       dmPairKey: data.dmPairKey ?? null,
       senderId: data.senderId,
       senderName: sender?.fullName || 'Unknown Rider',
@@ -1693,7 +1754,7 @@ export class DatabaseStore {
   public async getTripMessages(tripId: string, limit: number = 50): Promise<ChatMessageRecord[]> {
     if (this.pool) {
       const res = await this.pool.query(
-        `SELECT m.id, m.room_type, m.trip_id, m.dm_pair_key, m.sender_id,
+        `SELECT m.id, m.room_type, m.trip_id, m.stranger_trip_id, m.dm_pair_key, m.sender_id,
                 u.full_name AS sender_name, u.username AS sender_username,
                 m.message_type, m.body, m.created_at
          FROM chat_messages m
@@ -1717,7 +1778,7 @@ export class DatabaseStore {
 
     if (this.pool) {
       const res = await this.pool.query(
-        `SELECT m.id, m.room_type, m.trip_id, m.dm_pair_key, m.sender_id,
+        `SELECT m.id, m.room_type, m.trip_id, m.stranger_trip_id, m.dm_pair_key, m.sender_id,
                 u.full_name AS sender_name, u.username AS sender_username,
                 m.message_type, m.body, m.created_at
          FROM chat_messages m
@@ -1736,6 +1797,553 @@ export class DatabaseStore {
       .map((m) => ({ ...m, body: CryptoService.decryptMessageBody(m.body) }));
   }
 
+  public async getStrangerTripMessages(strangerTripId: string, limit: number = 50): Promise<ChatMessageRecord[]> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT m.id, m.room_type, m.trip_id, m.stranger_trip_id, m.dm_pair_key, m.sender_id,
+                u.full_name AS sender_name, u.username AS sender_username,
+                m.message_type, m.body, m.created_at
+         FROM chat_messages m
+         INNER JOIN users u ON u.id = m.sender_id
+         WHERE m.room_type = 'STRANGER_TRIP' AND m.stranger_trip_id = $1
+         ORDER BY m.created_at DESC
+         LIMIT $2`,
+        [strangerTripId, limit]
+      );
+      return res.rows.map((r) => this.mapChatMessageRow(r)).reverse();
+    }
+
+    return this.chatMessages
+      .filter((m) => m.roomType === 'STRANGER_TRIP' && m.strangerTripId === strangerTripId)
+      .slice(-limit)
+      .map((m) => ({ ...m, body: CryptoService.decryptMessageBody(m.body) }));
+  }
+
+  // --- Stranger Trip Discovery Operations ---
+
+  private static haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+    const toRad = (deg: number) => (deg * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLng = toRad(lng2 - lng1);
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  private mapStrangerTripRow(r: any): StrangerTripRecord {
+    return {
+      id: r.id,
+      hostId: r.host_id,
+      title: r.title,
+      meetName: r.meet_name,
+      meetLat: Number(r.meet_lat),
+      meetLng: Number(r.meet_lng),
+      destName: r.dest_name,
+      destLat: Number(r.dest_lat),
+      destLng: Number(r.dest_lng),
+      departureAt: new Date(r.departure_at),
+      maxSeats: Number(r.max_seats),
+      vehicleType: r.vehicle_type,
+      notes: r.notes ?? null,
+      status: r.status,
+      createdAt: new Date(r.created_at),
+    };
+  }
+
+  private mapStrangerTripWithHostRow(r: any): StrangerTripWithHostRecord {
+    return {
+      ...this.mapStrangerTripRow(r),
+      hostName: r.host_name || 'Unknown Rider',
+      hostUsername: r.host_username ?? null,
+      acceptedCount: Number(r.accepted_count ?? 0),
+      myRequestStatus: r.my_request_status ?? null,
+      distanceKm: r.distance_km != null ? Math.round(Number(r.distance_km) * 100) / 100 : null,
+    };
+  }
+
+  public async createStrangerTrip(data: {
+    hostId: string;
+    title: string;
+    meetName: string;
+    meetLat: number;
+    meetLng: number;
+    destName: string;
+    destLat: number;
+    destLng: number;
+    departureAt: Date;
+    maxSeats: number;
+    vehicleType: StrangerTripVehicleType;
+    notes?: string | null;
+  }): Promise<StrangerTripWithHostRecord> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `WITH inserted AS (
+           INSERT INTO stranger_trips (
+             host_id, title, meet_name, meet_lat, meet_lng,
+             dest_name, dest_lat, dest_lng, departure_at,
+             max_seats, vehicle_type, notes, status
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'OPEN')
+           RETURNING *
+         )
+         SELECT i.*, u.full_name AS host_name, u.username AS host_username,
+                0::int AS accepted_count, NULL::text AS my_request_status, NULL::float8 AS distance_km
+         FROM inserted i
+         INNER JOIN users u ON u.id = i.host_id`,
+        [
+          data.hostId,
+          data.title,
+          data.meetName,
+          data.meetLat,
+          data.meetLng,
+          data.destName,
+          data.destLat,
+          data.destLng,
+          data.departureAt,
+          data.maxSeats,
+          data.vehicleType,
+          data.notes ?? null,
+        ]
+      );
+      return this.mapStrangerTripWithHostRow(res.rows[0]);
+    }
+
+    const record: StrangerTripRecord = {
+      id: crypto.randomUUID(),
+      hostId: data.hostId,
+      title: data.title,
+      meetName: data.meetName,
+      meetLat: data.meetLat,
+      meetLng: data.meetLng,
+      destName: data.destName,
+      destLat: data.destLat,
+      destLng: data.destLng,
+      departureAt: data.departureAt,
+      maxSeats: data.maxSeats,
+      vehicleType: data.vehicleType,
+      notes: data.notes ?? null,
+      status: 'OPEN',
+      createdAt: new Date(),
+    };
+    this.strangerTrips.set(record.id, record);
+    const host = this.usersById.get(data.hostId);
+    return {
+      ...record,
+      hostName: host?.fullName || 'Unknown Rider',
+      hostUsername: host?.username ?? null,
+      acceptedCount: 0,
+      myRequestStatus: null,
+      distanceKm: null,
+    };
+  }
+
+  public async findStrangerTripById(
+    strangerTripId: string,
+    viewerId?: string
+  ): Promise<StrangerTripWithHostRecord | undefined> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT st.*, u.full_name AS host_name, u.username AS host_username,
+                (SELECT COUNT(*)::int FROM stranger_trip_requests r
+                 WHERE r.stranger_trip_id = st.id AND r.status = 'ACCEPTED') AS accepted_count,
+                (SELECT r.status FROM stranger_trip_requests r
+                 WHERE r.stranger_trip_id = st.id AND r.requester_id = $2
+                 LIMIT 1) AS my_request_status,
+                NULL::float8 AS distance_km
+         FROM stranger_trips st
+         INNER JOIN users u ON u.id = st.host_id
+         WHERE st.id = $1`,
+        [strangerTripId, viewerId ?? null]
+      );
+      return res.rows.length > 0 ? this.mapStrangerTripWithHostRow(res.rows[0]) : undefined;
+    }
+
+    const st = this.strangerTrips.get(strangerTripId);
+    if (!st) return undefined;
+    const host = this.usersById.get(st.hostId);
+    let acceptedCount = 0;
+    for (const req of this.strangerTripRequests.values()) {
+      if (req.strangerTripId === st.id && req.status === 'ACCEPTED') acceptedCount++;
+    }
+    const myReq = viewerId ? this.strangerTripRequests.get(`${st.id}:${viewerId}`) : undefined;
+    return {
+      ...st,
+      hostName: host?.fullName || 'Unknown Rider',
+      hostUsername: host?.username ?? null,
+      acceptedCount,
+      myRequestStatus: myReq?.status ?? null,
+      distanceKm: null,
+    };
+  }
+
+  public async listNearbyStrangerTrips(
+    viewerId: string,
+    lat: number,
+    lng: number,
+    radiusKm: number,
+    datePrefix?: string
+  ): Promise<StrangerTripWithHostRecord[]> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `WITH candidate_trips AS (
+           SELECT st.*, u.full_name AS host_name, u.username AS host_username,
+                  (SELECT COUNT(*)::int FROM stranger_trip_requests r
+                   WHERE r.stranger_trip_id = st.id AND r.status = 'ACCEPTED') AS accepted_count,
+                  (SELECT r.status FROM stranger_trip_requests r
+                   WHERE r.stranger_trip_id = st.id AND r.requester_id = $1
+                   LIMIT 1) AS my_request_status,
+                  (6371 * 2 * ASIN(SQRT(
+                    POWER(SIN(RADIANS((st.meet_lat - $2) / 2)), 2) +
+                    COS(RADIANS($2)) * COS(RADIANS(st.meet_lat)) *
+                    POWER(SIN(RADIANS((st.meet_lng - $3) / 2)), 2)
+                  ))) AS distance_km
+           FROM stranger_trips st
+           INNER JOIN users u ON u.id = st.host_id
+           WHERE st.status IN ('OPEN', 'FULL', 'STARTED')
+             AND st.departure_at >= NOW() - INTERVAL '2 hours'
+             AND NOT EXISTS (
+               SELECT 1 FROM stranger_trip_requests br
+               WHERE br.stranger_trip_id = st.id AND br.requester_id = $1 AND br.status = 'BLOCKED'
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM friendships f
+               WHERE f.status = 'BLOCKED'
+                 AND ((f.requester_id = $1 AND f.addressee_id = st.host_id)
+                   OR (f.requester_id = st.host_id AND f.addressee_id = $1))
+             )
+             AND ($5::text IS NULL OR TO_CHAR(st.departure_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') = $5)
+         )
+         SELECT * FROM candidate_trips
+         WHERE distance_km <= $4
+         ORDER BY distance_km ASC, departure_at ASC
+         LIMIT 100`,
+        [viewerId, lat, lng, radiusKm, datePrefix ?? null]
+      );
+      return res.rows.map((r) => this.mapStrangerTripWithHostRow(r));
+    }
+
+    const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+    const results: StrangerTripWithHostRecord[] = [];
+
+    for (const st of this.strangerTrips.values()) {
+      if (!['OPEN', 'FULL', 'STARTED'].includes(st.status)) continue;
+      if (st.departureAt.getTime() < cutoff) continue;
+
+      const myReq = this.strangerTripRequests.get(`${st.id}:${viewerId}`);
+      if (myReq?.status === 'BLOCKED') continue;
+
+      const friendship = this.friendships.get(DatabaseStore.makeDmPairKey(viewerId, st.hostId));
+      if (friendship?.status === 'BLOCKED') continue;
+
+      if (datePrefix) {
+        const isoDay = st.departureAt.toISOString().slice(0, 10);
+        if (isoDay !== datePrefix) continue;
+      }
+
+      const distanceKm = DatabaseStore.haversineKm(lat, lng, st.meetLat, st.meetLng);
+      if (distanceKm > radiusKm) continue;
+
+      const host = this.usersById.get(st.hostId);
+      let acceptedCount = 0;
+      for (const req of this.strangerTripRequests.values()) {
+        if (req.strangerTripId === st.id && req.status === 'ACCEPTED') acceptedCount++;
+      }
+
+      results.push({
+        ...st,
+        hostName: host?.fullName || 'Unknown Rider',
+        hostUsername: host?.username ?? null,
+        acceptedCount,
+        myRequestStatus: myReq?.status ?? null,
+        distanceKm: Math.round(distanceKm * 100) / 100,
+      });
+    }
+
+    return results.sort(
+      (a, b) =>
+        (a.distanceKm ?? 0) - (b.distanceKm ?? 0) ||
+        a.departureAt.getTime() - b.departureAt.getTime()
+    );
+  }
+
+  public async listMyStrangerTrips(userId: string): Promise<StrangerTripWithHostRecord[]> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT DISTINCT st.*, u.full_name AS host_name, u.username AS host_username,
+                (SELECT COUNT(*)::int FROM stranger_trip_requests r
+                 WHERE r.stranger_trip_id = st.id AND r.status = 'ACCEPTED') AS accepted_count,
+                (SELECT r.status FROM stranger_trip_requests r
+                 WHERE r.stranger_trip_id = st.id AND r.requester_id = $1
+                 LIMIT 1) AS my_request_status,
+                NULL::float8 AS distance_km
+         FROM stranger_trips st
+         INNER JOIN users u ON u.id = st.host_id
+         LEFT JOIN stranger_trip_requests req
+           ON req.stranger_trip_id = st.id AND req.requester_id = $1
+         WHERE st.host_id = $1
+            OR (req.id IS NOT NULL AND req.status IN ('PENDING', 'ACCEPTED', 'DECLINED'))
+         ORDER BY st.departure_at ASC
+         LIMIT 100`,
+        [userId]
+      );
+      return res.rows.map((r) => this.mapStrangerTripWithHostRow(r));
+    }
+
+    const results: StrangerTripWithHostRecord[] = [];
+    for (const st of this.strangerTrips.values()) {
+      const myReq = this.strangerTripRequests.get(`${st.id}:${userId}`);
+      const isHost = st.hostId === userId;
+      const hasVisibleReq = myReq && myReq.status !== 'BLOCKED';
+      if (!isHost && !hasVisibleReq) continue;
+
+      const host = this.usersById.get(st.hostId);
+      let acceptedCount = 0;
+      for (const req of this.strangerTripRequests.values()) {
+        if (req.strangerTripId === st.id && req.status === 'ACCEPTED') acceptedCount++;
+      }
+
+      results.push({
+        ...st,
+        hostName: host?.fullName || 'Unknown Rider',
+        hostUsername: host?.username ?? null,
+        acceptedCount,
+        myRequestStatus: myReq?.status ?? null,
+        distanceKm: null,
+      });
+    }
+    return results.sort((a, b) => a.departureAt.getTime() - b.departureAt.getTime());
+  }
+
+  public async updateStrangerTripStatus(
+    strangerTripId: string,
+    status: StrangerTripStatus
+  ): Promise<void> {
+    if (this.pool) {
+      await this.pool.query(
+        `UPDATE stranger_trips SET status = $2 WHERE id = $1`,
+        [strangerTripId, status]
+      );
+      return;
+    }
+
+    const trip = this.strangerTrips.get(strangerTripId);
+    if (trip) {
+      trip.status = status;
+    }
+  }
+
+  public async getStrangerTripRequest(
+    strangerTripId: string,
+    requesterId: string
+  ): Promise<StrangerTripRequestRecord | undefined> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT * FROM stranger_trip_requests WHERE stranger_trip_id = $1 AND requester_id = $2`,
+        [strangerTripId, requesterId]
+      );
+      if (res.rows.length === 0) return undefined;
+      const r = res.rows[0];
+      return {
+        id: r.id,
+        strangerTripId: r.stranger_trip_id,
+        requesterId: r.requester_id,
+        note: r.note ?? null,
+        status: r.status,
+        createdAt: new Date(r.created_at),
+        updatedAt: new Date(r.updated_at),
+      };
+    }
+
+    return this.strangerTripRequests.get(`${strangerTripId}:${requesterId}`);
+  }
+
+  public async upsertStrangerTripRequest(
+    strangerTripId: string,
+    requesterId: string,
+    note?: string | null
+  ): Promise<StrangerTripRequestRecord> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `INSERT INTO stranger_trip_requests (stranger_trip_id, requester_id, note, status, updated_at)
+         VALUES ($1, $2, $3, 'PENDING', NOW())
+         ON CONFLICT (stranger_trip_id, requester_id)
+         DO UPDATE SET note = COALESCE($3, stranger_trip_requests.note),
+                       status = CASE WHEN stranger_trip_requests.status = 'DECLINED' THEN 'PENDING' ELSE stranger_trip_requests.status END,
+                       updated_at = NOW()
+         RETURNING *`,
+        [strangerTripId, requesterId, note ?? null]
+      );
+      const r = res.rows[0];
+      return {
+        id: r.id,
+        strangerTripId: r.stranger_trip_id,
+        requesterId: r.requester_id,
+        note: r.note ?? null,
+        status: r.status,
+        createdAt: new Date(r.created_at),
+        updatedAt: new Date(r.updated_at),
+      };
+    }
+
+    const key = `${strangerTripId}:${requesterId}`;
+    const existing = this.strangerTripRequests.get(key);
+    if (existing) {
+      existing.note = note ?? existing.note;
+      if (existing.status === 'DECLINED') existing.status = 'PENDING';
+      existing.updatedAt = new Date();
+      return existing;
+    }
+
+    const created: StrangerTripRequestRecord = {
+      id: crypto.randomUUID(),
+      strangerTripId,
+      requesterId,
+      note: note ?? null,
+      status: 'PENDING',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    this.strangerTripRequests.set(key, created);
+    return created;
+  }
+
+  public async listStrangerTripRequests(
+    strangerTripId: string
+  ): Promise<StrangerTripRequestWithUserRecord[]> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT r.*, u.full_name AS requester_name, u.username AS requester_username
+         FROM stranger_trip_requests r
+         INNER JOIN users u ON u.id = r.requester_id
+         WHERE r.stranger_trip_id = $1
+         ORDER BY CASE r.status WHEN 'PENDING' THEN 0 WHEN 'ACCEPTED' THEN 1 WHEN 'DECLINED' THEN 2 ELSE 3 END, r.created_at ASC`,
+        [strangerTripId]
+      );
+      return res.rows.map((r) => ({
+        id: r.id,
+        strangerTripId: r.stranger_trip_id,
+        requesterId: r.requester_id,
+        note: r.note ?? null,
+        status: r.status,
+        createdAt: new Date(r.created_at),
+        updatedAt: new Date(r.updated_at),
+        requesterName: r.requester_name,
+        requesterUsername: r.requester_username ?? null,
+      }));
+    }
+
+    const list: StrangerTripRequestWithUserRecord[] = [];
+    for (const req of this.strangerTripRequests.values()) {
+      if (req.strangerTripId !== strangerTripId) continue;
+      const user = this.usersById.get(req.requesterId);
+      list.push({
+        ...req,
+        requesterName: user?.fullName || 'Unknown Rider',
+        requesterUsername: user?.username ?? null,
+      });
+    }
+    const order: Record<StrangerTripRequestStatus, number> = {
+      PENDING: 0,
+      ACCEPTED: 1,
+      DECLINED: 2,
+      BLOCKED: 3,
+    };
+    return list.sort((a, b) => order[a.status] - order[b.status] || a.createdAt.getTime() - b.createdAt.getTime());
+  }
+
+  public async updateStrangerTripRequestStatus(
+    strangerTripId: string,
+    requesterId: string,
+    status: StrangerTripRequestStatus
+  ): Promise<StrangerTripRequestRecord | undefined> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `UPDATE stranger_trip_requests
+         SET status = $3, updated_at = NOW()
+         WHERE stranger_trip_id = $1 AND requester_id = $2
+         RETURNING *`,
+        [strangerTripId, requesterId, status]
+      );
+      if (res.rows.length === 0) return undefined;
+      const r = res.rows[0];
+      return {
+        id: r.id,
+        strangerTripId: r.stranger_trip_id,
+        requesterId: r.requester_id,
+        note: r.note ?? null,
+        status: r.status,
+        createdAt: new Date(r.created_at),
+        updatedAt: new Date(r.updated_at),
+      };
+    }
+
+    const key = `${strangerTripId}:${requesterId}`;
+    const existing = this.strangerTripRequests.get(key);
+    if (!existing) return undefined;
+    existing.status = status;
+    existing.updatedAt = new Date();
+    return existing;
+  }
+
+  public async isStrangerTripParticipant(strangerTripId: string, userId: string): Promise<boolean> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `SELECT 1 FROM stranger_trips st
+         WHERE st.id = $1
+           AND (
+             st.host_id = $2
+             OR EXISTS (
+               SELECT 1 FROM stranger_trip_requests r
+               WHERE r.stranger_trip_id = st.id AND r.requester_id = $2 AND r.status = 'ACCEPTED'
+             )
+           )
+         LIMIT 1`,
+        [strangerTripId, userId]
+      );
+      return res.rows.length > 0;
+    }
+
+    const trip = this.strangerTrips.get(strangerTripId);
+    if (!trip) return false;
+    if (trip.hostId === userId) return true;
+    const req = this.strangerTripRequests.get(`${strangerTripId}:${userId}`);
+    return req?.status === 'ACCEPTED';
+  }
+
+  public async createStrangerTripReport(
+    strangerTripId: string,
+    reporterId: string,
+    reason: string
+  ): Promise<StrangerTripReportRecord> {
+    if (this.pool) {
+      const res = await this.pool.query(
+        `INSERT INTO stranger_trip_reports (stranger_trip_id, reporter_id, reason)
+         VALUES ($1, $2, $3)
+         RETURNING *`,
+        [strangerTripId, reporterId, reason]
+      );
+      const r = res.rows[0];
+      return {
+        id: r.id,
+        strangerTripId: r.stranger_trip_id,
+        reporterId: r.reporter_id,
+        reason: r.reason,
+        createdAt: new Date(r.created_at),
+      };
+    }
+
+    const report: StrangerTripReportRecord = {
+      id: crypto.randomUUID(),
+      strangerTripId,
+      reporterId,
+      reason,
+      createdAt: new Date(),
+    };
+    this.strangerTripReports.push(report);
+    return report;
+  }
+
   public async clearAll(): Promise<void> {
     if (this.pool) {
       try {
@@ -1751,6 +2359,9 @@ export class DatabaseStore {
             trips,
             friendships,
             chat_messages,
+            stranger_trip_reports,
+            stranger_trip_requests,
+            stranger_trips,
             breadcrumbs
           CASCADE;
         `);
@@ -1771,6 +2382,9 @@ export class DatabaseStore {
     this.tripMembers.clear();
     this.friendships.clear();
     this.chatMessages = [];
+    this.strangerTrips.clear();
+    this.strangerTripRequests.clear();
+    this.strangerTripReports = [];
   }
 
   public async close(): Promise<void> {
