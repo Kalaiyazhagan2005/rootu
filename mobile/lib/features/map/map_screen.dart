@@ -43,7 +43,8 @@ class MapScreen extends StatefulWidget {
   State<MapScreen> createState() => _MapScreenState();
 }
 
-class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
+class _MapScreenState extends State<MapScreen>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   final MapController _mapController = MapController();
   late final GpsGliderController _gliderController;
 
@@ -72,6 +73,7 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _gliderController = GpsGliderController(
       vsync: this,
       onTick: (pos, heading, accuracy) {
@@ -94,10 +96,26 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _gliderController.dispose();
     _telemetrySubscription?.cancel();
+    _telemetrySubscription = null;
+    NativeGpsService.stopGpsStream();
     TripAlarmService.stopNativeAlarm();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
+      _telemetrySubscription?.cancel();
+      _telemetrySubscription = null;
+      NativeGpsService.stopGpsStream();
+    } else if (state == AppLifecycleState.resumed) {
+      if (_telemetrySubscription == null) {
+        _startLiveGpsTracking();
+      }
+    }
   }
 
   Future<void> _startLiveGpsTracking() async {
@@ -130,6 +148,9 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
         }
         return;
       }
+
+      // Explicitly activate native GPS + compass stream after permissions succeed
+      await NativeGpsService.startGpsStream();
 
       // Query immediate cached hardware GPS fix with pipeline smoothing
       final initialFix = await NativeGpsService.getImmediateSmoothedFix();

@@ -1,7 +1,9 @@
 package com.example.rootu_mobile
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -19,6 +21,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.Surface
+import androidx.core.content.ContextCompat
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.location.FusedLocationProviderClient
@@ -55,6 +58,8 @@ class MainActivity : FlutterActivity() {
     // Flutter EventChannel sink & UI Handler
     private var eventSink: EventChannel.EventSink? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var isStreamDesired = false
+    private var isActivityResumed = false
 
     // Alarm & audio management
     private var alarmRingtone: Ringtone? = null
@@ -76,7 +81,31 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
                 "getRawGpsLocation" -> {
-                    val loc = latestLocation ?: getRawGpsFix()
+                    val freshLatest = latestLocation
+                    if (freshLatest != null && (System.currentTimeMillis() - freshLatest.time) < 30_000L) {
+                        result.success(locationToMap(freshLatest))
+                        return@setMethodCallHandler
+                    }
+                    if (isGooglePlayServicesAvailable() && hasLocationPermission()) {
+                        try {
+                            fusedLocationClient?.lastLocation
+                                ?.addOnSuccessListener { flpLoc ->
+                                    val chosen = flpLoc ?: freshLatest ?: getRawGpsFix()
+                                    if (chosen != null) {
+                                        latestLocation = chosen
+                                        result.success(locationToMap(chosen))
+                                    } else {
+                                        result.success(null)
+                                    }
+                                }
+                                ?.addOnFailureListener {
+                                    val fallback = freshLatest ?: getRawGpsFix()
+                                    result.success(fallback?.let { locationToMap(it) })
+                                }
+                            return@setMethodCallHandler
+                        } catch (_: SecurityException) {}
+                    }
+                    val loc = freshLatest ?: getRawGpsFix()
                     if (loc != null) {
                         result.success(locationToMap(loc))
                     } else {
@@ -89,11 +118,15 @@ class MainActivity : FlutterActivity() {
                     result.success(isGmsAvailable || hasGpsProvider)
                 }
                 "startGpsStream" -> {
-                    startLocationUpdates()
-                    startSensorUpdates()
+                    isStreamDesired = true
+                    if (isActivityResumed) {
+                        startLocationUpdates()
+                        startSensorUpdates()
+                    }
                     result.success(true)
                 }
                 "stopGpsStream" -> {
+                    isStreamDesired = false
                     stopLocationUpdates()
                     stopSensorUpdates()
                     result.success(true)
@@ -116,17 +149,56 @@ class MainActivity : FlutterActivity() {
                 @SuppressLint("MissingPermission")
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                     eventSink = events
-                    startLocationUpdates()
-                    startSensorUpdates()
+                    isStreamDesired = true
+                    if (isActivityResumed) {
+                        startLocationUpdates()
+                        startSensorUpdates()
+                    }
                 }
 
                 override fun onCancel(arguments: Any?) {
+                    isStreamDesired = false
                     stopLocationUpdates()
                     stopSensorUpdates()
                     eventSink = null
                 }
             }
         )
+    }
+
+    private fun hasLocationPermission(): Boolean {
+        val fine = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        return fine || coarse
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isActivityResumed = true
+        if (isStreamDesired && eventSink != null && hasLocationPermission()) {
+            startLocationUpdates()
+            startSensorUpdates()
+        }
+    }
+
+    override fun onPause() {
+        isActivityResumed = false
+        stopLocationUpdates()
+        stopSensorUpdates()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        isActivityResumed = false
+        stopLocationUpdates()
+        stopSensorUpdates()
+        super.onStop()
     }
 
     private fun isGooglePlayServicesAvailable(): Boolean {
@@ -170,12 +242,15 @@ class MainActivity : FlutterActivity() {
     @SuppressLint("MissingPermission")
     private fun startLocationUpdates() {
         stopLocationUpdates()
+        if (!hasLocationPermission() || !isActivityResumed) {
+            return
+        }
         emitCachedLocationIfAvailable()
 
         if (isGooglePlayServicesAvailable()) {
             try {
                 val locationRequest = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000L)
-                    .setMinUpdateIntervalMillis(500L)
+                    .setMinUpdateIntervalMillis(1000L)
                     .setMinUpdateDistanceMeters(0f)
                     .setGranularity(Granularity.GRANULARITY_FINE)
                     .setWaitForAccurateLocation(false)
@@ -329,10 +404,12 @@ class MainActivity : FlutterActivity() {
                     val degrees = (Math.toDegrees(orientation[0].toDouble()) + 360.0) % 360.0
                     latestCompassHeading = degrees
 
-                    // Throttle sensor-driven updates: max 20Hz (50ms interval) and >= 1.0 degree change
+                    // Throttle sensor-driven updates: only while resumed & sink active, max 10Hz (100ms) and >= 2.0 deg change
                     val now = System.currentTimeMillis()
                     val delta = headingDelta(degrees, lastEmittedHeading)
-                    if (now - lastSensorEmitTimeMs >= 50L && (lastEmittedHeading < 0.0 || delta >= 1.0)) {
+                    if (isActivityResumed && eventSink != null &&
+                        now - lastSensorEmitTimeMs >= 100L &&
+                        (lastEmittedHeading < 0.0 || delta >= 2.0)) {
                         lastSensorEmitTimeMs = now
                         lastEmittedHeading = degrees
                         latestLocation?.let { loc ->
