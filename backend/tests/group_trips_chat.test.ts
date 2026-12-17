@@ -7,6 +7,7 @@ import { RealtimeGatewayApp } from '../deployables/1_realtime_gateway/src/app';
 import { db } from '../shared/src/database/db';
 import { TokenService } from '../shared/src/services/token.service';
 import { realtimeBridge } from '../shared/src/services/realtime_bridge';
+import { CryptoService } from '../shared/src/services/crypto.service';
 
 class WsTestHelper {
   private queue: any[] = [];
@@ -399,6 +400,132 @@ describe('RootU Group Trips, Friends Graph & Live Chat Integration Suite', () =>
       wsArjun.close();
       wsPriya.close();
     }
+  });
+
+  it('GT-06: Encrypts chat messages at rest in PostgreSQL with AES-256-GCM and rejects tampering', async () => {
+    await db.upsertFriendRequest(arjun.id, priya.id);
+    const f = await db.getFriendshipBetween(arjun.id, priya.id);
+    await db.updateFriendshipStatus(f!.id, 'ACCEPTED');
+
+    const secretText = 'Top secret camp coordinates 11.4102, 76.6950';
+    const sendRes = await coreApp.inject({
+      method: 'POST',
+      url: `/api/v1/chat/dm/${priya.id}/messages`,
+      headers: { authorization: `Bearer ${tokenArjun}` },
+      payload: { body: secretText },
+    });
+    assert.strictEqual(sendRes.statusCode, 201);
+    const returnedMsg = JSON.parse(sendRes.payload).message;
+    assert.strictEqual(returnedMsg.body, secretText);
+
+    const pool = db.getPool();
+    if (pool) {
+      const rawRow = await pool.query('SELECT body FROM chat_messages WHERE id = $1', [
+        returnedMsg.id,
+      ]);
+      const storedBody = rawRow.rows[0].body as string;
+      assert.match(storedBody, /^enc:v1:/);
+      assert.strictEqual(storedBody.includes('Top secret'), false);
+
+      // Tampering with ciphertext must fail GCM authentication tag verification
+      const tampered = storedBody.slice(0, -4) + 'AAAA';
+      assert.throws(() => CryptoService.decryptMessageBody(tampered));
+    }
+  });
+
+  it('GT-07: Immediately evicts removed member from live WebSocket room and hides blocked users from search', async () => {
+    await db.upsertFriendRequest(arjun.id, priya.id);
+    const f = await db.getFriendshipBetween(arjun.id, priya.id);
+    await db.updateFriendshipStatus(f!.id, 'ACCEPTED');
+
+    const createRes = await coreApp.inject({
+      method: 'POST',
+      url: '/api/v1/trips',
+      headers: { authorization: `Bearer ${tokenArjun}` },
+      payload: { title: 'Eviction Test Convoy', friendIds: [priya.id] },
+    });
+    const tripId = JSON.parse(createRes.payload).trip.id;
+
+    const wsPriya = new WsTestHelper(new WebSocket(`${wsUrl}?token=${tokenPriya}`));
+    try {
+      await wsPriya.nextMessage('auth:success');
+      wsPriya.ws.send(JSON.stringify({ type: 'trip:join', tripId }));
+      await wsPriya.nextMessage('trip:joined');
+
+      // Arjun removes Priya from the trip
+      const removeRes = await coreApp.inject({
+        method: 'DELETE',
+        url: `/api/v1/trips/${tripId}/members/${priya.id}`,
+        headers: { authorization: `Bearer ${tokenArjun}` },
+      });
+      assert.strictEqual(removeRes.statusCode, 200);
+
+      // Priya's live WebSocket must receive immediate eviction notification
+      const removedEvt = await wsPriya.nextMessage('trip:removed');
+      assert.strictEqual(removedEvt.tripId, tripId);
+
+      // Subsequent chat sent to the trip must NOT be delivered to Priya's socket
+      await coreApp.inject({
+        method: 'POST',
+        url: `/api/v1/chat/trips/${tripId}/messages`,
+        headers: { authorization: `Bearer ${tokenArjun}` },
+        payload: { body: 'Post-removal confidential message' },
+      });
+      await assert.rejects(wsPriya.nextMessage('chat:trip_message', 350));
+
+      // Priya cannot broadcast emergency to the trip over the still-open socket
+      wsPriya.ws.send(
+        JSON.stringify({
+          type: 'emergency:broadcast',
+          tripId,
+          alertType: 'SOS',
+          location: { latitude: 12.9, longitude: 77.5 },
+        })
+      );
+      const errEvt = await wsPriya.nextMessage('error');
+      assert.strictEqual(errEvt.code, 'FORBIDDEN');
+    } finally {
+      wsPriya.close();
+    }
+
+    // Blocking hides user from search & contact matching
+    const blockRes = await coreApp.inject({
+      method: 'POST',
+      url: '/api/v1/friends/respond',
+      headers: { authorization: `Bearer ${tokenArjun}` },
+      payload: { requesterId: vikram.id, action: 'BLOCK' },
+    });
+    assert.strictEqual(blockRes.statusCode, 200);
+
+    const searchBlocked = await coreApp.inject({
+      method: 'GET',
+      url: '/api/v1/friends/search?q=vikram',
+      headers: { authorization: `Bearer ${tokenArjun}` },
+    });
+    assert.strictEqual(JSON.parse(searchBlocked.payload).users.length, 0);
+  });
+
+  it('GT-08: Rejects malformed UUID path parameters cleanly with 400 Bad Request', async () => {
+    const badTrip = await coreApp.inject({
+      method: 'GET',
+      url: '/api/v1/trips/not-a-valid-uuid',
+      headers: { authorization: `Bearer ${tokenArjun}` },
+    });
+    assert.strictEqual(badTrip.statusCode, 400);
+
+    const badChat = await coreApp.inject({
+      method: 'GET',
+      url: '/api/v1/chat/dm/not-a-valid-uuid/messages',
+      headers: { authorization: `Bearer ${tokenArjun}` },
+    });
+    assert.strictEqual(badChat.statusCode, 400);
+
+    const badFriend = await coreApp.inject({
+      method: 'DELETE',
+      url: '/api/v1/friends/not-a-valid-uuid',
+      headers: { authorization: `Bearer ${tokenArjun}` },
+    });
+    assert.strictEqual(badFriend.statusCode, 400);
   });
 });
 

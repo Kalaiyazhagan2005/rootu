@@ -45,7 +45,20 @@ class _GroupTripDetailScreenState extends State<GroupTripDetailScreen>
   Future<void> _initRealtime() async {
     await _socket.connect(tripId: widget.tripId);
     _socketSub = _socket.events.listen((event) {
-      if (event['type'] == 'chat:trip_message' &&
+      final type = event['type'];
+      if (type == 'ws:reconnected') {
+        _syncMessagesOnly();
+        return;
+      }
+      if (type == 'trip:removed' && event['tripId'] == widget.tripId) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('You were removed from this group trip.')),
+        );
+        Navigator.of(context).pop();
+        return;
+      }
+      if (type == 'chat:trip_message' &&
           event['tripId'] == widget.tripId &&
           event['message'] is Map<String, dynamic>) {
         final msg = ChatMessage.fromJson(event['message'] as Map<String, dynamic>);
@@ -56,6 +69,15 @@ class _GroupTripDetailScreenState extends State<GroupTripDetailScreen>
         }
       }
     });
+  }
+
+  Future<void> _syncMessagesOnly() async {
+    final msgRes = await GroupTripApiService.getTripMessages(widget.tripId);
+    if (!mounted) return;
+    if (msgRes.success && msgRes.data != null) {
+      setState(() => _messages = msgRes.data!);
+      _scrollToBottom();
+    }
   }
 
   Future<void> _loadAll() async {

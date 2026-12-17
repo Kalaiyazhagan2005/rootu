@@ -129,8 +129,21 @@ export class FriendsService {
     requesterId: string,
     action: 'ACCEPT' | 'DECLINE' | 'BLOCK'
   ) {
+    if (requesterId === currentUserId) {
+      throw httpError(400, 'Invalid target user');
+    }
+
     const existing = await db.getFriendshipBetween(currentUserId, requesterId);
     if (!existing) {
+      if (action === 'BLOCK') {
+        const targetUser = await db.findUserById(requesterId);
+        if (!targetUser || !targetUser.isActive) {
+          throw httpError(404, 'User not found');
+        }
+        const created = await db.upsertFriendRequest(currentUserId, requesterId);
+        const blocked = await db.updateFriendshipStatus(created.id, 'BLOCKED');
+        return { status: blocked.status, friendshipId: blocked.id };
+      }
       throw httpError(404, 'Friend request not found');
     }
 

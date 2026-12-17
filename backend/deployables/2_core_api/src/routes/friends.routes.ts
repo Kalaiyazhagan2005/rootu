@@ -6,7 +6,7 @@ import {
   FriendRespondSchema,
   MatchContactsSchema,
 } from '../../../../shared/src/models/group_trip.schemas';
-import { authenticateRequest } from '../middleware/auth.middleware';
+import { authenticateRequest, requireValidUuid } from '../middleware/auth.middleware';
 
 export const friendsRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
   // Set or update @username handle
@@ -123,7 +123,9 @@ export const friendsRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
     const user = await authenticateRequest(request, reply);
     if (!user) return;
 
-    const peerId = String((request.params as any).peerId || '');
+    const peerId = requireValidUuid((request.params as any)?.peerId, 'peer ID', reply);
+    if (!peerId) return;
+
     try {
       const result = await friendsService.removeFriend(user.id, peerId);
       return reply.status(200).send(result);

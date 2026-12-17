@@ -37,6 +37,7 @@ export interface AppConfig {
     lockoutDurationSeconds: number; // 900s = 15 minutes
     maxOtpRequestsPerPhonePerHour: number;
     maxOtpRequestsPerIpPerHour: number;
+    chatEncryptionKey: string;
   };
   twilio: {
     accountSid: string;
@@ -80,6 +81,10 @@ export const config: AppConfig = {
     lockoutDurationSeconds: 900, // 15 minutes lockout
     maxOtpRequestsPerPhonePerHour: 5,
     maxOtpRequestsPerIpPerHour: 20,
+    chatEncryptionKey:
+      process.env.CHAT_ENCRYPTION_KEY ||
+      process.env.JWT_ACCESS_SECRET ||
+      'rootu-default-chat-encryption-key-min-32-chars!',
   },
   twilio: {
     accountSid: process.env.TWILIO_ACCOUNT_SID || '',

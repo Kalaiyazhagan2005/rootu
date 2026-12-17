@@ -82,6 +82,44 @@ export class CryptoService {
   public static generateRandomToken(bytes: number = 32): string {
     return crypto.randomBytes(bytes).toString('hex');
   }
+
+  private static getChatAesKey(): Buffer {
+    return crypto.createHash('sha256').update(config.security.chatEncryptionKey).digest();
+  }
+
+  /**
+   * Encrypts chat message body using authenticated AES-256-GCM before storing in PostgreSQL.
+   * Format: enc:v1:<iv_base64>:<auth_tag_base64>:<ciphertext_base64>
+   */
+  public static encryptMessageBody(plaintext: string): string {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', this.getChatAesKey(), iv);
+    const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+    return `enc:v1:${iv.toString('base64')}:${authTag.toString('base64')}:${encrypted.toString('base64')}`;
+  }
+
+  /**
+   * Decrypts AES-256-GCM chat message body after server-side authorization checks.
+   * Legacy unencrypted rows (without 'enc:v1:' prefix) are returned safely as-is.
+   */
+  public static decryptMessageBody(stored: string): string {
+    if (!stored.startsWith('enc:v1:')) {
+      return stored;
+    }
+    const parts = stored.split(':');
+    if (parts.length !== 5) {
+      throw new Error('Malformed encrypted chat payload');
+    }
+    const iv = Buffer.from(parts[2], 'base64');
+    const authTag = Buffer.from(parts[3], 'base64');
+    const ciphertext = Buffer.from(parts[4], 'base64');
+
+    const decipher = crypto.createDecipheriv('aes-256-gcm', this.getChatAesKey(), iv);
+    decipher.setAuthTag(authTag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    return decrypted.toString('utf8');
+  }
 }
 
 

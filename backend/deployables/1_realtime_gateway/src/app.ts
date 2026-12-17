@@ -356,9 +356,7 @@ export class RealtimeGatewayApp {
           return;
         }
 
-        const isMember =
-          context.joinedTrips.has(parse.data.tripId) ||
-          (await db.isTripMember(parse.data.tripId, context.userId));
+        const isMember = await db.isTripMember(parse.data.tripId, context.userId);
         if (!isMember) {
           this.connectionManager.sendSafe(socket, {
             type: 'error',
@@ -395,9 +393,7 @@ export class RealtimeGatewayApp {
           return;
         }
 
-        const isMember =
-          context.joinedTrips.has(parse.data.tripId) ||
-          (await db.isTripMember(parse.data.tripId, context.userId));
+        const isMember = await db.isTripMember(parse.data.tripId, context.userId);
         if (!isMember) {
           this.connectionManager.sendSafe(socket, {
             type: 'error',

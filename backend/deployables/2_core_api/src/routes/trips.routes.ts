@@ -1,12 +1,13 @@
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { tripsService } from '../../../../shared/src/services/trips.service';
+import { realtimeBridge } from '../../../../shared/src/services/realtime_bridge';
 import {
   CreateTripSchema,
   AddTripMemberSchema,
   UpdateMemberRoleSchema,
   JoinTripByCodeSchema,
 } from '../../../../shared/src/models/group_trip.schemas';
-import { authenticateRequest } from '../middleware/auth.middleware';
+import { authenticateRequest, requireValidUuid } from '../middleware/auth.middleware';
 
 export const tripsRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
   // Public invite preview for non-app friends opening a link (strictly zero PII leaked)
@@ -82,7 +83,9 @@ export const tripsRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     const user = await authenticateRequest(request, reply);
     if (!user) return;
 
-    const tripId = String((request.params as any).tripId || '');
+    const tripId = requireValidUuid((request.params as any)?.tripId, 'trip ID', reply);
+    if (!tripId) return;
+
     try {
       const proto = (request.headers['x-forwarded-proto'] as string) || 'http';
       const host = request.headers.host;
@@ -101,6 +104,9 @@ export const tripsRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     const user = await authenticateRequest(request, reply);
     if (!user) return;
 
+    const tripId = requireValidUuid((request.params as any)?.tripId, 'trip ID', reply);
+    if (!tripId) return;
+
     const parseResult = AddTripMemberSchema.safeParse(request.body);
     if (!parseResult.success) {
       return reply.status(400).send({
@@ -109,7 +115,6 @@ export const tripsRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       });
     }
 
-    const tripId = String((request.params as any).tripId || '');
     try {
       const members = await tripsService.addFriendToTrip(
         tripId,
@@ -129,6 +134,11 @@ export const tripsRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     const user = await authenticateRequest(request, reply);
     if (!user) return;
 
+    const tripId = requireValidUuid((request.params as any)?.tripId, 'trip ID', reply);
+    if (!tripId) return;
+    const targetUserId = requireValidUuid((request.params as any)?.userId, 'user ID', reply);
+    if (!targetUserId) return;
+
     const parseResult = UpdateMemberRoleSchema.safeParse(request.body);
     if (!parseResult.success) {
       return reply.status(400).send({
@@ -137,7 +147,6 @@ export const tripsRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       });
     }
 
-    const { tripId, userId: targetUserId } = request.params as { tripId: string; userId: string };
     try {
       const members = await tripsService.updateMemberRole(
         tripId,
@@ -158,9 +167,14 @@ export const tripsRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     const user = await authenticateRequest(request, reply);
     if (!user) return;
 
-    const { tripId, userId: targetUserId } = request.params as { tripId: string; userId: string };
+    const tripId = requireValidUuid((request.params as any)?.tripId, 'trip ID', reply);
+    if (!tripId) return;
+    const targetUserId = requireValidUuid((request.params as any)?.userId, 'user ID', reply);
+    if (!targetUserId) return;
+
     try {
       const result = await tripsService.removeMember(tripId, user.id, targetUserId);
+      await realtimeBridge.publishTripMemberRemoved(tripId, targetUserId);
       return reply.status(200).send(result);
     } catch (err: any) {
       return reply.status(err.status || 500).send({
@@ -174,7 +188,9 @@ export const tripsRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     const user = await authenticateRequest(request, reply);
     if (!user) return;
 
-    const tripId = String((request.params as any).tripId || '');
+    const tripId = requireValidUuid((request.params as any)?.tripId, 'trip ID', reply);
+    if (!tripId) return;
+
     try {
       const proto = (request.headers['x-forwarded-proto'] as string) || 'http';
       const host = request.headers.host;

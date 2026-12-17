@@ -58,6 +58,18 @@ class RealtimeBridge {
     await this.safePublish(`rootu:user:${senderId}:dm`, payload);
   }
 
+  public async publishTripMemberRemoved(tripId: string, targetUserId: string): Promise<void> {
+    await this.safePublish(
+      `rootu:trip:${tripId}:alerts`,
+      JSON.stringify({
+        type: 'trip:member_removed',
+        tripId,
+        targetUserId,
+        timestamp: Date.now(),
+      })
+    );
+  }
+
   private async safePublish(channel: string, payload: string): Promise<void> {
     const client = this.ensureClient();
     if (!client) return;

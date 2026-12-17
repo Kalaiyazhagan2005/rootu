@@ -57,9 +57,12 @@ export class AlertRouter {
       }
     });
 
-    await this.redisManager.subscribe(alertsChannel, (message) => {
+    await this.redisManager.subscribe(alertsChannel, async (message) => {
       try {
         const alert = JSON.parse(message);
+        if (alert.type === 'trip:member_removed' && alert.targetUserId) {
+          await this.roomManager.evictUserFromTrip(tripId, alert.targetUserId);
+        }
         this.roomManager.broadcastToRoom(tripId, alert);
       } catch (err) {
         console.error('[AlertRouter general alert message parse error]:', err);

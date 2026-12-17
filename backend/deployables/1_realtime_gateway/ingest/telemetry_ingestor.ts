@@ -42,11 +42,9 @@ export class TelemetryIngestor {
 
     const telemetry: ValidatedTelemetry = parseResult.data;
 
-    // Verify trip membership before ingesting trip-bound telemetry
+    // Verify trip membership against live DB before ingesting trip-bound telemetry
     if (telemetry.tripId) {
-      const isMember =
-        context.joinedTrips.has(telemetry.tripId) ||
-        (await db.isTripMember(telemetry.tripId, userId));
+      const isMember = await db.isTripMember(telemetry.tripId, userId);
       if (!isMember) {
         return {
           success: false,

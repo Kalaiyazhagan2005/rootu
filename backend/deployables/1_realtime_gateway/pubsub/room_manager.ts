@@ -10,6 +10,7 @@ export class RoomManager {
   private tripRooms = new Map<string, Set<WebSocket>>();
   private socketTrips = new Map<WebSocket, Set<string>>();
   private socketUsers = new Map<WebSocket, string>();
+  private socketContexts = new Map<WebSocket, ClientContext>();
   private subscribedChannels = new Set<string>();
   private roomEmptyListeners = new Set<RoomEmptyListener>();
 
@@ -65,6 +66,7 @@ export class RoomManager {
     }
     tripsForSocket.add(tripId);
     this.socketUsers.set(socket, userId);
+    this.socketContexts.set(socket, context);
     context.joinedTrips.add(tripId);
 
     // 3. Register in Redis active riders set
@@ -141,6 +143,8 @@ export class RoomManager {
       tripsForSocket.delete(tripId);
       if (tripsForSocket.size === 0) {
         this.socketTrips.delete(socket);
+        this.socketUsers.delete(socket);
+        this.socketContexts.delete(socket);
       }
     }
     context.joinedTrips.delete(tripId);
@@ -169,6 +173,65 @@ export class RoomManager {
         })
       );
     }
+  }
+
+  public async evictUserFromTrip(tripId: string, targetUserId: string): Promise<void> {
+    const roomSockets = this.tripRooms.get(tripId);
+    if (roomSockets) {
+      const targets = Array.from(roomSockets).filter(
+        (sock) => this.socketUsers.get(sock) === targetUserId
+      );
+      for (const sock of targets) {
+        roomSockets.delete(sock);
+        const trips = this.socketTrips.get(sock);
+        if (trips) {
+          trips.delete(tripId);
+          if (trips.size === 0) {
+            this.socketTrips.delete(sock);
+            this.socketUsers.delete(sock);
+          }
+        }
+        const ctx = this.socketContexts.get(sock);
+        ctx?.joinedTrips.delete(tripId);
+
+        if (sock.readyState === WebSocket.OPEN) {
+          try {
+            sock.send(
+              JSON.stringify({
+                type: 'trip:removed',
+                tripId,
+                message: 'You are no longer a member of this group trip.',
+              })
+            );
+          } catch {
+            // Ignore write failures during eviction
+          }
+        }
+      }
+
+      if (roomSockets.size === 0) {
+        this.tripRooms.delete(tripId);
+        const locationChannel = `rootu:trip:${tripId}:locations`;
+        if (this.subscribedChannels.has(locationChannel)) {
+          this.subscribedChannels.delete(locationChannel);
+          await this.redisManager.unsubscribe(locationChannel);
+        }
+        const chatChannel = `rootu:trip:${tripId}:chat`;
+        if (this.subscribedChannels.has(chatChannel)) {
+          this.subscribedChannels.delete(chatChannel);
+          await this.redisManager.unsubscribe(chatChannel);
+        }
+        for (const listener of this.roomEmptyListeners) {
+          try {
+            await listener(tripId);
+          } catch (err) {
+            console.error('[RoomManager onRoomEmpty error]:', err);
+          }
+        }
+      }
+    }
+
+    await this.redisManager.srem(`trip:${tripId}:active_riders`, targetUserId);
   }
 
   public async leaveAllTrips(socket: WebSocket, context: ClientContext): Promise<void> {

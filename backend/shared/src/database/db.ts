@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { Pool } from 'pg';
 import { config } from '../config/env';
+import { CryptoService } from '../services/crypto.service';
 
 export interface UserRecord {
   id: string;
@@ -366,6 +367,11 @@ export class DatabaseStore {
     return { ...user };
   }
 
+  private isBlockedPair(userA: string, userB: string): boolean {
+    const f = this.friendships.get(DatabaseStore.makeDmPairKey(userA, userB));
+    return f?.status === 'BLOCKED';
+  }
+
   public async searchUsers(query: string, excludeUserId: string, limit: number = 20): Promise<PublicUserSummary[]> {
     const clean = query.trim().replace(/^@/, '').toLowerCase();
     if (!clean) return [];
@@ -373,14 +379,20 @@ export class DatabaseStore {
     if (this.pool) {
       const pattern = `%${clean}%`;
       const res = await this.pool.query(
-        `SELECT id, full_name, username
-         FROM users
-         WHERE is_active = TRUE
-           AND id <> $1
-           AND (LOWER(COALESCE(username, '')) LIKE $2 OR LOWER(full_name) LIKE $2)
+        `SELECT u.id, u.full_name, u.username
+         FROM users u
+         WHERE u.is_active = TRUE
+           AND u.id <> $1
+           AND (LOWER(COALESCE(u.username, '')) LIKE $2 OR LOWER(u.full_name) LIKE $2)
+           AND NOT EXISTS (
+             SELECT 1 FROM friendships f
+             WHERE f.status = 'BLOCKED'
+               AND ((f.requester_id = $1 AND f.addressee_id = u.id)
+                 OR (f.requester_id = u.id AND f.addressee_id = $1))
+           )
          ORDER BY
-           CASE WHEN LOWER(COALESCE(username, '')) = $3 THEN 0 ELSE 1 END,
-           full_name ASC
+           CASE WHEN LOWER(COALESCE(u.username, '')) = $3 THEN 0 ELSE 1 END,
+           u.full_name ASC
          LIMIT $4`,
         [excludeUserId, pattern, clean, limit]
       );
@@ -393,7 +405,7 @@ export class DatabaseStore {
 
     const matches: PublicUserSummary[] = [];
     for (const u of this.usersById.values()) {
-      if (!u.isActive || u.id === excludeUserId) continue;
+      if (!u.isActive || u.id === excludeUserId || this.isBlockedPair(excludeUserId, u.id)) continue;
       const uname = (u.username || '').toLowerCase();
       const fname = u.fullName.toLowerCase();
       if (uname.includes(clean) || fname.includes(clean)) {
@@ -409,11 +421,17 @@ export class DatabaseStore {
 
     if (this.pool) {
       const res = await this.pool.query(
-        `SELECT id, full_name, username
-         FROM users
-         WHERE is_active = TRUE
-           AND id <> $1
-           AND phone_e164 = ANY($2::varchar[])`,
+        `SELECT u.id, u.full_name, u.username
+         FROM users u
+         WHERE u.is_active = TRUE
+           AND u.id <> $1
+           AND u.phone_e164 = ANY($2::varchar[])
+           AND NOT EXISTS (
+             SELECT 1 FROM friendships f
+             WHERE f.status = 'BLOCKED'
+               AND ((f.requester_id = $1 AND f.addressee_id = u.id)
+                 OR (f.requester_id = u.id AND f.addressee_id = $1))
+           )`,
         [excludeUserId, unique]
       );
       return res.rows.map((r) => ({
@@ -426,7 +444,7 @@ export class DatabaseStore {
     const results: PublicUserSummary[] = [];
     for (const phone of unique) {
       const u = this.usersByPhone.get(phone);
-      if (u && u.isActive && u.id !== excludeUserId) {
+      if (u && u.isActive && u.id !== excludeUserId && !this.isBlockedPair(excludeUserId, u.id)) {
         results.push({ id: u.id, fullName: u.fullName, username: u.username ?? null });
       }
     }
@@ -1607,6 +1625,21 @@ export class DatabaseStore {
 
   // --- Chat Message Operations ---
 
+  private mapChatMessageRow(r: any): ChatMessageRecord {
+    return {
+      id: r.id,
+      roomType: r.room_type,
+      tripId: r.trip_id,
+      dmPairKey: r.dm_pair_key,
+      senderId: r.sender_id,
+      senderName: r.sender_name,
+      senderUsername: r.sender_username ?? null,
+      messageType: r.message_type,
+      body: CryptoService.decryptMessageBody(r.body),
+      createdAt: new Date(r.created_at),
+    };
+  }
+
   public async createChatMessage(data: {
     roomType: 'TRIP' | 'DM';
     tripId?: string | null;
@@ -1616,6 +1649,7 @@ export class DatabaseStore {
     body: string;
   }): Promise<ChatMessageRecord> {
     const msgType = data.messageType || 'TEXT';
+    const encryptedBody = CryptoService.encryptMessageBody(data.body);
 
     if (this.pool) {
       const res = await this.pool.query(
@@ -1633,26 +1667,14 @@ export class DatabaseStore {
           data.dmPairKey ?? null,
           data.senderId,
           msgType,
-          data.body,
+          encryptedBody,
         ]
       );
-      const r = res.rows[0];
-      return {
-        id: r.id,
-        roomType: r.room_type,
-        tripId: r.trip_id,
-        dmPairKey: r.dm_pair_key,
-        senderId: r.sender_id,
-        senderName: r.sender_name,
-        senderUsername: r.sender_username ?? null,
-        messageType: r.message_type,
-        body: r.body,
-        createdAt: new Date(r.created_at),
-      };
+      return this.mapChatMessageRow(res.rows[0]);
     }
 
     const sender = this.usersById.get(data.senderId);
-    const msg: ChatMessageRecord = {
+    const storedMsg: ChatMessageRecord = {
       id: crypto.randomUUID(),
       roomType: data.roomType,
       tripId: data.tripId ?? null,
@@ -1661,11 +1683,11 @@ export class DatabaseStore {
       senderName: sender?.fullName || 'Unknown Rider',
       senderUsername: sender?.username ?? null,
       messageType: msgType,
-      body: data.body,
+      body: encryptedBody,
       createdAt: new Date(),
     };
-    this.chatMessages.push(msg);
-    return { ...msg };
+    this.chatMessages.push(storedMsg);
+    return { ...storedMsg, body: data.body };
   }
 
   public async getTripMessages(tripId: string, limit: number = 50): Promise<ChatMessageRecord[]> {
@@ -1681,25 +1703,13 @@ export class DatabaseStore {
          LIMIT $2`,
         [tripId, limit]
       );
-      return res.rows
-        .map((r) => ({
-          id: r.id,
-          roomType: r.room_type as 'TRIP',
-          tripId: r.trip_id,
-          dmPairKey: r.dm_pair_key,
-          senderId: r.sender_id,
-          senderName: r.sender_name,
-          senderUsername: r.sender_username ?? null,
-          messageType: r.message_type,
-          body: r.body,
-          createdAt: new Date(r.created_at),
-        }))
-        .reverse();
+      return res.rows.map((r) => this.mapChatMessageRow(r)).reverse();
     }
 
     return this.chatMessages
       .filter((m) => m.roomType === 'TRIP' && m.tripId === tripId)
-      .slice(-limit);
+      .slice(-limit)
+      .map((m) => ({ ...m, body: CryptoService.decryptMessageBody(m.body) }));
   }
 
   public async getDmMessages(userA: string, userB: string, limit: number = 50): Promise<ChatMessageRecord[]> {
@@ -1717,25 +1727,13 @@ export class DatabaseStore {
          LIMIT $2`,
         [pairKey, limit]
       );
-      return res.rows
-        .map((r) => ({
-          id: r.id,
-          roomType: r.room_type as 'DM',
-          tripId: r.trip_id,
-          dmPairKey: r.dm_pair_key,
-          senderId: r.sender_id,
-          senderName: r.sender_name,
-          senderUsername: r.sender_username ?? null,
-          messageType: r.message_type,
-          body: r.body,
-          createdAt: new Date(r.created_at),
-        }))
-        .reverse();
+      return res.rows.map((r) => this.mapChatMessageRow(r)).reverse();
     }
 
     return this.chatMessages
       .filter((m) => m.roomType === 'DM' && m.dmPairKey === pairKey)
-      .slice(-limit);
+      .slice(-limit)
+      .map((m) => ({ ...m, body: CryptoService.decryptMessageBody(m.body) }));
   }
 
   public async clearAll(): Promise<void> {

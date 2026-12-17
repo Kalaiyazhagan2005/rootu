@@ -38,10 +38,18 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
   Future<void> _initRealtime() async {
     await _socket.connect();
     _socketSub = _socket.events.listen((event) {
+      if (event['type'] == 'ws:reconnected') {
+        _loadMessages(silent: true);
+        return;
+      }
       if (event['type'] == 'chat:dm_message' && event['message'] is Map<String, dynamic>) {
         final msg = ChatMessage.fromJson(event['message'] as Map<String, dynamic>);
-        final belongsHere = msg.senderId == widget.friend.id || msg.senderId == widget.currentUserId;
-        if (belongsHere && !_messages.any((m) => m.id == msg.id)) {
+        final recipientId = event['recipientId'] as String?;
+        final senderIsFriend = msg.senderId == widget.friend.id &&
+            (recipientId == null || recipientId == widget.currentUserId);
+        final isMyEchoForThisFriend = msg.senderId == widget.currentUserId &&
+            recipientId == widget.friend.id;
+        if ((senderIsFriend || isMyEchoForThisFriend) && !_messages.any((m) => m.id == msg.id)) {
           if (!mounted) return;
           setState(() => _messages.add(msg));
           _scrollToBottom();
@@ -50,11 +58,13 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
     });
   }
 
-  Future<void> _loadMessages() async {
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
+  Future<void> _loadMessages({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+      });
+    }
 
     final res = await GroupTripApiService.getDmMessages(widget.friend.id);
     if (!mounted) return;
@@ -62,7 +72,7 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
       _isLoading = false;
       if (res.success && res.data != null) {
         _messages = res.data!;
-      } else {
+      } else if (!silent) {
         _error = res.message;
       }
     });

@@ -2,7 +2,7 @@ import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { chatService } from '../../../../shared/src/services/chat.service';
 import { realtimeBridge } from '../../../../shared/src/services/realtime_bridge';
 import { SendChatMessageSchema } from '../../../../shared/src/models/group_trip.schemas';
-import { authenticateRequest } from '../middleware/auth.middleware';
+import { authenticateRequest, requireValidUuid } from '../middleware/auth.middleware';
 
 export const chatRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
   // Fetch group trip chat history
@@ -10,7 +10,8 @@ export const chatRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     const user = await authenticateRequest(request, reply);
     if (!user) return;
 
-    const tripId = String((request.params as any).tripId || '');
+    const tripId = requireValidUuid((request.params as any)?.tripId, 'trip ID', reply);
+    if (!tripId) return;
     const limit = parseInt(String((request.query as any)?.limit || '50'), 10) || 50;
 
     try {
@@ -28,6 +29,9 @@ export const chatRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     const user = await authenticateRequest(request, reply);
     if (!user) return;
 
+    const tripId = requireValidUuid((request.params as any)?.tripId, 'trip ID', reply);
+    if (!tripId) return;
+
     const parseResult = SendChatMessageSchema.safeParse(request.body);
     if (!parseResult.success) {
       return reply.status(400).send({
@@ -36,7 +40,6 @@ export const chatRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       });
     }
 
-    const tripId = String((request.params as any).tripId || '');
     try {
       const message = await chatService.sendTripMessage(tripId, user.id, parseResult.data.body);
       await realtimeBridge.publishTripChat(tripId, message);
@@ -53,7 +56,8 @@ export const chatRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     const user = await authenticateRequest(request, reply);
     if (!user) return;
 
-    const friendId = String((request.params as any).friendId || '');
+    const friendId = requireValidUuid((request.params as any)?.friendId, 'friend ID', reply);
+    if (!friendId) return;
     const limit = parseInt(String((request.query as any)?.limit || '50'), 10) || 50;
 
     try {
@@ -71,6 +75,9 @@ export const chatRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     const user = await authenticateRequest(request, reply);
     if (!user) return;
 
+    const friendId = requireValidUuid((request.params as any)?.friendId, 'friend ID', reply);
+    if (!friendId) return;
+
     const parseResult = SendChatMessageSchema.safeParse(request.body);
     if (!parseResult.success) {
       return reply.status(400).send({
@@ -79,7 +86,6 @@ export const chatRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       });
     }
 
-    const friendId = String((request.params as any).friendId || '');
     try {
       const message = await chatService.sendDmMessage(user.id, friendId, parseResult.data.body);
       await realtimeBridge.publishDirectMessage(user.id, friendId, message);
