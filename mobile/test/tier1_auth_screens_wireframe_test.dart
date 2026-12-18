@@ -14,8 +14,8 @@ void main() {
         ),
       );
 
-      // Verify basic wireframe structure
-      expect(find.text('Login'), findsNWidgets(2)); // AppBar and Button
+      // Verify clean structure (no redundant top "Login" text)
+      expect(find.text('Login'), findsOneWidget); // Button only
       expect(find.text('Welcome Back'), findsOneWidget);
       expect(find.byType(TextField), findsNWidgets(2)); // Mobile & Password
       expect(find.text('Remember me'), findsOneWidget);
@@ -59,11 +59,11 @@ void main() {
         ),
       );
 
-      // Verify fields
-      expect(find.text('Create Account'), findsOneWidget);
+      // Verify fields and Create Account CTA
+      expect(find.text('Create Account'), findsNWidgets(2)); // Heading & Button
       expect(find.byType(TextField), findsNWidgets(4)); // Name, Phone, Pwd, ConfirmPwd
       expect(find.byType(Checkbox), findsOneWidget); // Terms checkbox
-      final regBtn = find.widgetWithText(ElevatedButton, 'Register');
+      final regBtn = find.widgetWithText(ElevatedButton, 'Create Account');
       expect(regBtn, findsOneWidget);
 
       // Attempt submit empty

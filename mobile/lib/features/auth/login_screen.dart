@@ -83,7 +83,7 @@ class _LoginScreenState extends State<LoginScreen> {
       suffixIcon: suffixIcon,
       filled: true,
       fillColor: Colors.white,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 15),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(28),
         borderSide: const BorderSide(color: AppTheme.inputBorder),
@@ -101,67 +101,60 @@ class _LoginScreenState extends State<LoginScreen> {
       backgroundColor: AppTheme.backgroundCream,
       body: Column(
         children: [
-          // Top Brand Pine Banner matching design
+          // Top atmospheric mountain & hiker banner with RootU logo mark (no redundant "Login" header)
           SizedBox(
-            height: 122,
+            height: 132,
             width: double.infinity,
             child: Stack(
               children: [
-                Container(
-                  color: const Color(0xFFF1F3F1),
-                  child: const CustomPaint(
-                    painter: MountainSilhouettePainter(),
-                    child: SizedBox.expand(),
-                  ),
+                const Positioned.fill(
+                  child: CustomPaint(painter: AuthScenicBannerPainter()),
                 ),
                 SafeArea(
                   bottom: false,
-                  child: Center(
-                    child: Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 42,
-                            height: 42,
-                            decoration: const BoxDecoration(
-                              color: AppTheme.primaryDark,
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(
-                              Icons.location_on_rounded,
-                              color: Colors.white,
-                              size: 24,
-                            ),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(22, 16, 22, 0),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 44,
+                          height: 44,
+                          decoration: const BoxDecoration(
+                            color: AppTheme.primaryDark,
+                            shape: BoxShape.circle,
                           ),
-                          const SizedBox(width: 10),
-                          const Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'RootU',
-                                style: TextStyle(
-                                  fontSize: 26,
-                                  fontWeight: FontWeight.w800,
-                                  color: AppTheme.primaryDark,
-                                  height: 1.0,
-                                ),
-                              ),
-                              SizedBox(height: 2),
-                              Text(
-                                'Plan · Explore · Travel Together',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: AppTheme.primaryMid,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ],
+                          child: const Icon(
+                            Icons.terrain_rounded,
+                            color: Colors.white,
+                            size: 26,
                           ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(width: 12),
+                        const Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'RootU',
+                              style: TextStyle(
+                                fontSize: 28,
+                                fontWeight: FontWeight.w800,
+                                color: AppTheme.primaryDark,
+                                height: 1.0,
+                              ),
+                            ),
+                            SizedBox(height: 2),
+                            Text(
+                              'Plan · Explore · Travel Together',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: AppTheme.textSecondary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -175,33 +168,31 @@ class _LoginScreenState extends State<LoginScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Welcome Back',
-                        style: TextStyle(
-                          fontSize: 24,
-                          fontWeight: FontWeight.w800,
-                          color: AppTheme.textPrimary,
-                        ),
-                      ),
-                      Text(
-                        'Login',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: AppTheme.primaryGreen,
-                        ),
-                      ),
-                    ],
+                  const Text(
+                    'Welcome Back',
+                    style: TextStyle(
+                      fontSize: 26,
+                      fontWeight: FontWeight.w800,
+                      color: AppTheme.textPrimary,
+                    ),
                   ),
-                  const SizedBox(height: 2),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Container(
+                      margin: const EdgeInsets.only(top: 4, bottom: 6),
+                      width: 34,
+                      height: 3,
+                      decoration: BoxDecoration(
+                        color: AppTheme.primaryGreen,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
                   const Text(
                     'Log in to continue your journey.',
-                    style: TextStyle(fontSize: 13, color: AppTheme.textSecondary),
+                    style: TextStyle(fontSize: 14, color: AppTheme.textSecondary),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 16),
 
                   if (_errorMessage != null) ...[
                     Container(
@@ -224,7 +215,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     keyboardType: TextInputType.phone,
                     textInputAction: TextInputAction.next,
                     decoration: _pillDecoration(
-                      hintText: 'Enter mobile number',
+                      hintText: 'Mobile Number',
                       prefixIcon: const Padding(
                         padding: EdgeInsets.only(left: 16, right: 10),
                         child: Row(
@@ -246,7 +237,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
 
                   TextField(
                     controller: _passwordController,
@@ -266,7 +257,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 6),
 
                   Row(
                     children: [
@@ -298,10 +289,10 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
 
                   SizedBox(
-                    height: 48,
+                    height: 50,
                     child: ElevatedButton(
                       onPressed: _isLoading ? null : _handleLogin,
                       child: _isLoading
@@ -321,7 +312,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                   ),
 
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 14),
                   const Row(
                     children: [
                       Expanded(child: Divider(color: AppTheme.inputBorder)),
@@ -332,7 +323,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       Expanded(child: Divider(color: AppTheme.inputBorder)),
                     ],
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 12),
 
                   OutlinedButton(
                     onPressed: () {
@@ -342,11 +333,13 @@ class _LoginScreenState extends State<LoginScreen> {
                     },
                     style: OutlinedButton.styleFrom(
                       backgroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      padding: const EdgeInsets.symmetric(vertical: 13),
                     ),
                     child: const Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
+                        Icon(Icons.person_add_alt_1_outlined, size: 18, color: AppTheme.primaryDark),
+                        SizedBox(width: 8),
                         Text(
                           "Don't have an account? ",
                           style: TextStyle(color: AppTheme.textSecondary, fontWeight: FontWeight.w500),
@@ -358,13 +351,13 @@ class _LoginScreenState extends State<LoginScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 10),
                 ],
               ),
             ),
           ),
 
-          const RootuMountainFooter(height: 54),
+          const RootuMountainFooter(height: 52),
         ],
       ),
     );
