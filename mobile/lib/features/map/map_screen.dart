@@ -4,6 +4,12 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/rootu_branding.dart';
+import '../chat/chat_hub_screen.dart';
+import '../convoy/group_trips_hub_screen.dart';
+import '../home/home_screen.dart';
+import '../profile/profile_screen.dart';
+import '../trips/create_trip_screen.dart';
 import 'models/gps_telemetry.dart';
 import 'models/route_model.dart';
 import 'models/trip_alarm.dart';
@@ -59,7 +65,7 @@ class _MapScreenState extends State<MapScreen>
   bool _isFollowingUser = true;
   bool _isLoadingGps = true;
   bool _isCalculatingRoute = false;
-  MapStyleMode _selectedStyle = MapStyleMode.riderDark;
+  MapStyleMode _selectedStyle = MapStyleMode.osmStandard;
   double _mapBearing = 0.0;
 
   NavigationState _navState = NavigationState.browsing;
@@ -947,6 +953,25 @@ class _MapScreenState extends State<MapScreen>
             ),
         ],
       ),
+      bottomNavigationBar: _navState == NavigationState.browsing
+          ? RootuBottomNavBar(
+              currentIndex: 2,
+              centerIsCreateFab: true,
+              onTap: (idx) {
+                if (idx == 0) {
+                  Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const HomeScreen()));
+                } else if (idx == 1) {
+                  Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const GroupTripsHubScreen()));
+                } else if (idx == 2) {
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const CreateTripScreen()));
+                } else if (idx == 3) {
+                  Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const ChatHubScreen()));
+                } else if (idx == 4) {
+                  Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const ProfileScreen()));
+                }
+              },
+            )
+          : null,
     );
   }
 }

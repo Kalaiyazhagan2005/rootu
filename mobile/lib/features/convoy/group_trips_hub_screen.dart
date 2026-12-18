@@ -1,7 +1,14 @@
 import 'package:flutter/material.dart';
+import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/rootu_branding.dart';
 import '../auth/services/auth_api_service.dart';
+import '../chat/chat_hub_screen.dart';
 import '../chat/direct_chat_screen.dart';
+import '../home/home_screen.dart';
+import '../profile/profile_screen.dart';
+import '../trips/create_trip_screen.dart';
 import 'group_trip_detail_screen.dart';
+import 'join_by_code_screen.dart';
 import 'models/group_trip_models.dart';
 import 'services/group_trip_api_service.dart';
 
@@ -12,11 +19,11 @@ class GroupTripsHubScreen extends StatefulWidget {
   State<GroupTripsHubScreen> createState() => _GroupTripsHubScreenState();
 }
 
-class _GroupTripsHubScreenState extends State<GroupTripsHubScreen>
-    with SingleTickerProviderStateMixin {
-  late final TabController _tabController;
-  final _searchController = TextEditingController();
+class _GroupTripsHubScreenState extends State<GroupTripsHubScreen> {
+  final _tripFilterController = TextEditingController();
+  final _friendSearchController = TextEditingController();
 
+  int _selectedTab = 0; // 0: Group Trips, 1: Friends & Chat
   String _currentUserId = '';
   String? _myUsername;
   String _myFullName = '';
@@ -34,8 +41,14 @@ class _GroupTripsHubScreenState extends State<GroupTripsHubScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
     _loadDashboard();
+  }
+
+  @override
+  void dispose() {
+    _tripFilterController.dispose();
+    _friendSearchController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadDashboard() async {
@@ -69,7 +82,7 @@ class _GroupTripsHubScreenState extends State<GroupTripsHubScreen>
     });
   }
 
-  Future<void> _performSearch(String query) async {
+  Future<void> _performFriendSearch(String query) async {
     final trimmed = query.trim();
     if (trimmed.length < 2) {
       setState(() {
@@ -98,39 +111,32 @@ class _GroupTripsHubScreenState extends State<GroupTripsHubScreen>
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Set Your Username'),
+          title: const Text('Set Your RootU Username'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text('Friends can search and add you using this username.'),
-              const SizedBox(height: 12),
               TextField(
                 controller: controller,
                 decoration: const InputDecoration(
                   labelText: 'Username',
-                  hintText: 'e.g. rider_arjun',
-                  border: OutlineInputBorder(),
+                  hintText: 'e.g. arjun_rides',
+                  prefixText: '@',
                 ),
               ),
               if (dialogError != null) ...[
                 const SizedBox(height: 8),
-                Text(dialogError!, style: const TextStyle(color: Colors.red, fontSize: 12)),
+                Text(dialogError!, style: const TextStyle(color: AppTheme.errorRed, fontSize: 12)),
               ],
             ],
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
-            ),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
             ElevatedButton(
               onPressed: () async {
                 final res = await GroupTripApiService.setUsername(controller.text.trim());
                 if (res.success && res.data != null) {
-                  if (mounted) {
-                    setState(() => _myUsername = res.data!.username);
-                  }
-                  if (ctx.mounted) Navigator.of(ctx).pop();
+                  if (ctx.mounted) Navigator.pop(ctx);
+                  _loadDashboard();
                 } else {
                   setDialogState(() => dialogError = res.message);
                 }
@@ -141,340 +147,388 @@ class _GroupTripsHubScreenState extends State<GroupTripsHubScreen>
         ),
       ),
     );
+    controller.dispose();
   }
 
-  Future<void> _showCreateTripDialog() async {
-    final titleController = TextEditingController();
-    final destinationController = TextEditingController();
-    final selectedFriendIds = <String>{};
-    String? dialogError;
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Create Group Trip'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  controller: titleController,
-                  decoration: const InputDecoration(
-                    labelText: 'Trip Name',
-                    hintText: 'e.g. Goa Weekend Ride',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: destinationController,
-                  decoration: const InputDecoration(
-                    labelText: 'Destination (Optional)',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                if (_friends.isNotEmpty) ...[
-                  const SizedBox(height: 14),
-                  const Text(
-                    'Add Friends Now:',
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  ..._friends.map((f) {
-                    final checked = selectedFriendIds.contains(f.user.id);
-                    return CheckboxListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(f.user.fullName),
-                      subtitle: f.user.username != null ? Text('@${f.user.username}') : null,
-                      value: checked,
-                      onChanged: (val) {
-                        setDialogState(() {
-                          if (val == true) {
-                            selectedFriendIds.add(f.user.id);
-                          } else {
-                            selectedFriendIds.remove(f.user.id);
-                          }
-                        });
-                      },
-                    );
-                  }),
-                ],
-                if (dialogError != null) ...[
-                  const SizedBox(height: 8),
-                  Text(dialogError!, style: const TextStyle(color: Colors.red, fontSize: 12)),
-                ],
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                final title = titleController.text.trim();
-                if (title.length < 2) {
-                  setDialogState(() => dialogError = 'Enter a trip name (min 2 chars)');
-                  return;
-                }
-                final res = await GroupTripApiService.createTrip(
-                  title: title,
-                  destinationName: destinationController.text.trim(),
-                  friendIds: selectedFriendIds.toList(),
-                );
-                if (res.success && res.data != null) {
-                  if (ctx.mounted) Navigator.of(ctx).pop();
-                  await _loadDashboard();
-                  if (mounted) {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => GroupTripDetailScreen(
-                          tripId: res.data!.id,
-                          currentUserId: _currentUserId,
-                        ),
-                      ),
-                    ).then((_) => _loadDashboard());
-                  }
-                } else {
-                  setDialogState(() => dialogError = res.message);
-                }
-              },
-              child: const Text('Create'),
-            ),
-          ],
-        ),
-      ),
+  Future<void> _openCreateTrip() async {
+    final created = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => const CreateTripScreen(initialTripType: 'Group Trip')),
     );
+    if (created == true && mounted) {
+      await _loadDashboard();
+    }
   }
 
-  Future<void> _showJoinByCodeDialog() async {
-    final codeController = TextEditingController();
-    String? dialogError;
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Join Group Trip'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: codeController,
-                textCapitalization: TextCapitalization.characters,
-                decoration: const InputDecoration(
-                  labelText: 'Invite Code',
-                  hintText: 'Enter 8-character join code',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              if (dialogError != null) ...[
-                const SizedBox(height: 8),
-                Text(dialogError!, style: const TextStyle(color: Colors.red, fontSize: 12)),
-              ],
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                final code = codeController.text.trim();
-                if (code.length < 4) {
-                  setDialogState(() => dialogError = 'Enter a valid invite code');
-                  return;
-                }
-                final res = await GroupTripApiService.joinTripByCode(code);
-                if (res.success && res.data != null) {
-                  if (ctx.mounted) Navigator.of(ctx).pop();
-                  await _loadDashboard();
-                  if (mounted) {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => GroupTripDetailScreen(
-                          tripId: res.data!.id,
-                          currentUserId: _currentUserId,
-                        ),
-                      ),
-                    ).then((_) => _loadDashboard());
-                  }
-                } else {
-                  setDialogState(() => dialogError = res.message);
-                }
-              },
-              child: const Text('Join'),
-            ),
-          ],
-        ),
-      ),
+  Future<void> _openJoinByCode() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const JoinGroupTripScreen()),
     );
+    if (mounted) {
+      await _loadDashboard();
+    }
   }
 
-  @override
-  void dispose() {
-    _tabController.dispose();
-    _searchController.dispose();
-    super.dispose();
+  void _onBottomNavTap(int index) {
+    if (index == 1) return;
+    if (index == 0) {
+      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const HomeScreen()));
+    } else if (index == 2) {
+      _openCreateTrip();
+    } else if (index == 3) {
+      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const ChatHubScreen()));
+    } else if (index == 4) {
+      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const ProfileScreen()));
+    }
+  }
+
+  List<GroupTrip> get _filteredTrips {
+    final q = _tripFilterController.text.trim().toLowerCase();
+    if (q.isEmpty) return _trips;
+    return _trips.where((t) {
+      return t.title.toLowerCase().contains(q) ||
+          (t.destinationName ?? '').toLowerCase().contains(q);
+    }).toList();
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Group Trips & Friends'),
-        actions: [
-          IconButton(
-            onPressed: _loadDashboard,
-            icon: const Icon(Icons.refresh),
-            tooltip: 'Refresh',
+      backgroundColor: AppTheme.backgroundCream,
+      body: Column(
+        children: [
+          RootuMountainHeader(
+            title: 'Group Trips & Friends',
+            trailing: IconButton(
+              icon: const Icon(Icons.refresh_rounded, color: AppTheme.primaryDark),
+              onPressed: _loadDashboard,
+            ),
           ),
-        ],
-        bottom: TabBar(
-          controller: _tabController,
-          tabs: const [
-            Tab(text: 'Group Trips'),
-            Tab(text: 'Friends & Chat'),
-          ],
-        ),
-      ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : Column(
+          // Segmented Toggle Pill
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 18),
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(28),
+              border: Border.all(color: AppTheme.inputBorder),
+            ),
+            child: Row(
               children: [
-                if (_error != null)
-                  Container(
-                    width: double.infinity,
-                    color: Colors.red.shade50,
-                    padding: const EdgeInsets.all(8),
-                    child: Text(_error!, style: const TextStyle(color: Colors.red)),
-                  ),
                 Expanded(
-                  child: TabBarView(
-                    controller: _tabController,
-                    children: [
-                      _buildTripsTab(),
-                      _buildFriendsTab(),
-                    ],
+                  child: GestureDetector(
+                    onTap: () => setState(() => _selectedTab = 0),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(vertical: 11),
+                      decoration: BoxDecoration(
+                        color: _selectedTab == 0 ? AppTheme.primaryDark : Colors.transparent,
+                        borderRadius: BorderRadius.circular(24),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.groups_rounded,
+                            size: 18,
+                            color: _selectedTab == 0 ? Colors.white : AppTheme.primaryDark,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Group Trips',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: _selectedTab == 0 ? Colors.white : AppTheme.primaryDark,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: GestureDetector(
+                    onTap: () => setState(() => _selectedTab = 1),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(vertical: 11),
+                      decoration: BoxDecoration(
+                        color: _selectedTab == 1 ? AppTheme.primaryDark : Colors.transparent,
+                        borderRadius: BorderRadius.circular(24),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.chat_bubble_outline_rounded,
+                            size: 18,
+                            color: _selectedTab == 1 ? Colors.white : AppTheme.primaryDark,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Friends & Chat',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: _selectedTab == 1 ? Colors.white : AppTheme.primaryDark,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ],
             ),
+          ),
+          const SizedBox(height: 12),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
+              child: Text(_error!, style: const TextStyle(color: AppTheme.errorRed, fontSize: 13)),
+            ),
+          Expanded(
+            child: _isLoading
+                ? const Center(child: CircularProgressIndicator())
+                : _selectedTab == 0
+                    ? _buildGroupTripsBody()
+                    : _buildFriendsTab(),
+          ),
+        ],
+      ),
+      bottomNavigationBar: RootuBottomNavBar(
+        currentIndex: 1,
+        centerIsCreateFab: true,
+        onTap: _onBottomNavTap,
+      ),
     );
   }
 
-  Widget _buildTripsTab() {
-    return Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+  Widget _buildGroupTripsBody() {
+    final visible = _filteredTrips;
+    return RefreshIndicator(
+      onRefresh: _loadDashboard,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(18, 0, 18, 20),
         children: [
           Row(
             children: [
               Expanded(
                 child: ElevatedButton.icon(
-                  onPressed: _showCreateTripDialog,
-                  icon: const Icon(Icons.add),
+                  onPressed: _openCreateTrip,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppTheme.mintSurface,
+                    foregroundColor: AppTheme.primaryDark,
+                    elevation: 0,
+                  ),
+                  icon: const Icon(Icons.add_rounded, size: 18),
                   label: const Text('Create Trip'),
                 ),
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _showJoinByCodeDialog,
-                  icon: const Icon(Icons.login),
+                child: ElevatedButton.icon(
+                  onPressed: _openJoinByCode,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppTheme.mintSurface,
+                    foregroundColor: AppTheme.primaryDark,
+                    elevation: 0,
+                  ),
+                  icon: const Icon(Icons.person_add_alt_1_outlined, size: 18),
                   label: const Text('Join by Code'),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 16),
-          Expanded(
-            child: _trips.isEmpty
-                ? const Center(
-                    child: Text('No group trips yet. Create one or join using an invite code.'),
-                  )
-                : ListView.separated(
-                    itemCount: _trips.length,
-                    separatorBuilder: (_, __) => const Divider(),
-                    itemBuilder: (context, idx) {
-                      final trip = _trips[idx];
-                      return ListTile(
-                        title: Text(trip.title),
-                        subtitle: Text(
-                          '${trip.destinationName ?? 'No destination set'} - ${trip.memberCount} members'
-                          '${trip.isAdmin ? ' (ADMIN)' : ''}',
+          const SizedBox(height: 12),
+          TextField(
+            controller: _tripFilterController,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              hintText: 'Search trips...',
+              hintStyle: const TextStyle(color: AppTheme.textHint),
+              prefixIcon: const Icon(Icons.search_rounded, color: AppTheme.primaryDark),
+              filled: true,
+              fillColor: Colors.white,
+              contentPadding: const EdgeInsets.symmetric(vertical: 12),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(28),
+                borderSide: const BorderSide(color: AppTheme.inputBorder),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(28),
+                borderSide: const BorderSide(color: AppTheme.primaryDark),
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          const Text(
+            'My Trips',
+            style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: AppTheme.textPrimary),
+          ),
+          const SizedBox(height: 10),
+          if (visible.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 28),
+              child: Column(
+                children: [
+                  Container(
+                    width: 160,
+                    height: 120,
+                    decoration: BoxDecoration(
+                      color: AppTheme.mintSurface,
+                      borderRadius: BorderRadius.circular(22),
+                    ),
+                    child: const Icon(Icons.groups_rounded, size: 64, color: AppTheme.primaryDark),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'No group trips yet.',
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Create one or join using an invite code.',
+                    style: TextStyle(fontSize: 13, color: AppTheme.textSecondary),
+                  ),
+                ],
+              ),
+            )
+          else
+            ...visible.map(
+              (trip) => Card(
+                color: Colors.white,
+                elevation: 0,
+                margin: const EdgeInsets.only(bottom: 12),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20),
+                  side: const BorderSide(color: AppTheme.inputBorder),
+                ),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(20),
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => GroupTripDetailScreen(
+                          tripId: trip.id,
+                          currentUserId: _currentUserId,
                         ),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () {
-                          Navigator.of(context)
-                              .push(
-                                MaterialPageRoute(
-                                  builder: (_) => GroupTripDetailScreen(
-                                    tripId: trip.id,
-                                    currentUserId: _currentUserId,
+                      ),
+                    ).then((_) => _loadDashboard());
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 96,
+                          height: 82,
+                          decoration: BoxDecoration(
+                            gradient: const LinearGradient(
+                              colors: [AppTheme.primaryDark, AppTheme.primaryMid],
+                            ),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: const Icon(Icons.terrain_rounded, color: Colors.white, size: 42),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                trip.title,
+                                style: const TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.textPrimary,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                trip.destinationName ?? 'Convoy Route',
+                                style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary),
+                              ),
+                              const SizedBox(height: 4),
+                              Row(
+                                children: [
+                                  const Icon(Icons.people_outline, size: 15, color: AppTheme.textSecondary),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    '${trip.memberCount} joined · ${trip.myRole}',
+                                    style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: AppTheme.mintSurface,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Text(
+                                  'Code: ${trip.joinCode}',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.primaryDark,
                                   ),
                                 ),
-                              )
-                              .then((_) => _loadDashboard());
-                        },
-                      );
-                    },
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Icon(Icons.chevron_right_rounded, color: AppTheme.primaryDark),
+                      ],
+                    ),
                   ),
-          ),
+                ),
+              ),
+            ),
         ],
       ),
     );
   }
 
   Widget _buildFriendsTab() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+    return RefreshIndicator(
+      onRefresh: _loadDashboard,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(18, 0, 18, 20),
         children: [
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              border: Border.all(color: Colors.grey.shade400),
-              borderRadius: BorderRadius.circular(4),
+          Card(
+            color: Colors.white,
+            elevation: 0,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: const BorderSide(color: AppTheme.inputBorder),
             ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(_myFullName, style: const TextStyle(fontWeight: FontWeight.bold)),
-                      Text(
-                        _myUsername != null ? '@$_myUsername' : 'No username set yet',
-                        style: const TextStyle(color: Colors.grey),
-                      ),
-                    ],
-                  ),
-                ),
-                TextButton(
-                  onPressed: _showSetUsernameDialog,
-                  child: Text(_myUsername != null ? 'Edit Username' : 'Set Username'),
-                ),
-              ],
+            child: ListTile(
+              title: Text(_myFullName, style: const TextStyle(fontWeight: FontWeight.w700)),
+              subtitle: Text(_myUsername != null ? '@$_myUsername' : 'No username set yet'),
+              trailing: TextButton(
+                onPressed: _showSetUsernameDialog,
+                child: Text(_myUsername != null ? 'Edit Username' : 'Set Username'),
+              ),
             ),
           ),
-          const SizedBox(height: 16),
-
-          // Friend Search Bar
+          const SizedBox(height: 12),
           TextField(
-            controller: _searchController,
-            onChanged: _performSearch,
-            decoration: const InputDecoration(
-              labelText: 'Search contacts by username or name',
-              hintText: 'Type at least 2 characters...',
-              prefixIcon: Icon(Icons.search),
-              border: OutlineInputBorder(),
+            controller: _friendSearchController,
+            onChanged: _performFriendSearch,
+            decoration: InputDecoration(
+              hintText: 'Search contacts by username or name...',
+              prefixIcon: const Icon(Icons.search_rounded, color: AppTheme.primaryDark),
+              filled: true,
+              fillColor: Colors.white,
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(28),
+                borderSide: const BorderSide(color: AppTheme.inputBorder),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(28),
+                borderSide: const BorderSide(color: AppTheme.primaryDark),
+              ),
             ),
           ),
           if (_isSearching)
@@ -485,140 +539,133 @@ class _GroupTripsHubScreenState extends State<GroupTripsHubScreen>
           if (_searchResults.isNotEmpty) ...[
             const SizedBox(height: 12),
             const Text('Search Results', style: TextStyle(fontWeight: FontWeight.bold)),
-            ..._searchResults.map((user) {
-              Widget trailing;
-              if (user.relationshipStatus == 'FRIENDS') {
-                trailing = TextButton(
-                  onPressed: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => DirectChatScreen(
-                          friend: user,
-                          currentUserId: _currentUserId,
-                        ),
-                      ),
-                    );
-                  },
-                  child: const Text('Message'),
-                );
-              } else if (user.relationshipStatus == 'PENDING_OUTGOING') {
-                trailing = const Text('Requested', style: TextStyle(color: Colors.grey));
-              } else if (user.relationshipStatus == 'PENDING_INCOMING') {
-                trailing = ElevatedButton(
-                  onPressed: () async {
-                    await GroupTripApiService.respondFriendRequest(user.id, 'ACCEPT');
-                    await _loadDashboard();
-                    _performSearch(_searchController.text);
-                  },
-                  child: const Text('Accept'),
-                );
-              } else {
-                trailing = ElevatedButton(
-                  onPressed: () async {
-                    await GroupTripApiService.sendFriendRequest(targetUserId: user.id);
-                    await _loadDashboard();
-                    _performSearch(_searchController.text);
-                  },
-                  child: const Text('Add Friend'),
-                );
-              }
-
-              return ListTile(
+            ..._searchResults.map(
+              (user) => ListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text(user.fullName),
                 subtitle: Text(user.username != null ? '@${user.username}' : 'No username'),
-                trailing: trailing,
-              );
-            }),
-          ],
-          const SizedBox(height: 16),
-
-          if (_incomingRequests.isNotEmpty) ...[
-            const Text('Friend Requests', style: TextStyle(fontWeight: FontWeight.bold)),
-            ..._incomingRequests.map((req) => ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(req.user.fullName),
-                  subtitle: Text(req.user.username != null ? '@${req.user.username}' : ''),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ElevatedButton(
-                        onPressed: () async {
-                          await GroupTripApiService.respondFriendRequest(req.user.id, 'ACCEPT');
-                          _loadDashboard();
-                        },
-                        child: const Text('Accept'),
-                      ),
-                      const SizedBox(width: 8),
-                      TextButton(
-                        onPressed: () async {
-                          await GroupTripApiService.respondFriendRequest(req.user.id, 'DECLINE');
-                          _loadDashboard();
-                        },
-                        child: const Text('Decline'),
-                      ),
-                    ],
-                  ),
-                )),
-            const SizedBox(height: 16),
-          ],
-
-          if (_outgoingRequests.isNotEmpty) ...[
-            const Text('Sent Requests', style: TextStyle(fontWeight: FontWeight.bold)),
-            ..._outgoingRequests.map((req) => ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(req.user.fullName),
-                  subtitle: Text(req.user.username != null ? '@${req.user.username}' : ''),
-                  trailing: TextButton(
-                    onPressed: () async {
-                      await GroupTripApiService.removeFriend(req.user.id);
-                      _loadDashboard();
-                    },
-                    child: const Text('Cancel'),
-                  ),
-                )),
-            const SizedBox(height: 16),
-          ],
-
-          const Text('My Friends', style: TextStyle(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          if (_friends.isEmpty)
-            const Text('No friends yet. Search by username or name above to connect.')
-          else
-            ..._friends.map((f) => ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(f.user.fullName),
-                  subtitle: Text(f.user.username != null ? '@${f.user.username}' : 'No username'),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ElevatedButton(
+                trailing: user.relationshipStatus == 'FRIENDS'
+                    ? TextButton(
                         onPressed: () {
-                          Navigator.of(context).push(
+                          Navigator.push(
+                            context,
                             MaterialPageRoute(
-                              builder: (_) => DirectChatScreen(
-                                friend: f.user,
-                                currentUserId: _currentUserId,
-                              ),
+                              builder: (_) => DirectChatScreen(friend: user, currentUserId: _currentUserId),
                             ),
                           );
                         },
-                        child: const Text('Chat'),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.person_remove_outlined),
-                        onPressed: () async {
-                          await GroupTripApiService.removeFriend(f.user.id);
-                          _loadDashboard();
-                        },
-                        tooltip: 'Remove Friend',
-                      ),
-                    ],
+                        child: const Text('Message'),
+                      )
+                    : user.relationshipStatus == 'PENDING_OUTGOING'
+                        ? const Text('Requested', style: TextStyle(color: AppTheme.textSecondary))
+                        : ElevatedButton(
+                            onPressed: () async {
+                              if (user.relationshipStatus == 'PENDING_INCOMING') {
+                                await GroupTripApiService.respondFriendRequest(user.id, 'ACCEPT');
+                              } else {
+                                await GroupTripApiService.sendFriendRequest(targetUserId: user.id);
+                              }
+                              await _loadDashboard();
+                              _performFriendSearch(_friendSearchController.text);
+                            },
+                            child: Text(user.relationshipStatus == 'PENDING_INCOMING' ? 'Accept' : 'Add Friend'),
+                          ),
+              ),
+            ),
+          ],
+          if (_incomingRequests.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            const Text('Friend Requests', style: TextStyle(fontWeight: FontWeight.bold)),
+            ..._incomingRequests.map(
+              (req) => ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(req.user.fullName),
+                subtitle: Text(req.user.username != null ? '@${req.user.username}' : ''),
+                trailing: Wrap(
+                  spacing: 6,
+                  children: [
+                    ElevatedButton(
+                      onPressed: () async {
+                        await GroupTripApiService.respondFriendRequest(req.user.id, 'ACCEPT');
+                        _loadDashboard();
+                      },
+                      child: const Text('Accept'),
+                    ),
+                    TextButton(
+                      onPressed: () async {
+                        await GroupTripApiService.respondFriendRequest(req.user.id, 'DECLINE');
+                        _loadDashboard();
+                      },
+                      child: const Text('Decline'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          if (_outgoingRequests.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            const Text('Sent Requests', style: TextStyle(fontWeight: FontWeight.bold)),
+            ..._outgoingRequests.map(
+              (req) => ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(req.user.fullName),
+                subtitle: Text(req.user.username != null ? '@${req.user.username}' : ''),
+                trailing: TextButton(
+                  onPressed: () async {
+                    await GroupTripApiService.removeFriend(req.user.id);
+                    _loadDashboard();
+                  },
+                  child: const Text('Cancel'),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 16),
+          const Text('My Friends', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+          const SizedBox(height: 6),
+          if (_friends.isEmpty)
+            const Text('No friends yet. Search by username above to connect.')
+          else
+            ..._friends.map(
+              (f) => ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: CircleAvatar(
+                  backgroundColor: AppTheme.mintSurface,
+                  child: Text(
+                    f.user.fullName.isNotEmpty ? f.user.fullName[0].toUpperCase() : 'F',
+                    style: const TextStyle(color: AppTheme.primaryDark, fontWeight: FontWeight.w700),
                   ),
-                )),
+                ),
+                title: Text(f.user.fullName, style: const TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: Text(f.user.username != null ? '@${f.user.username}' : ''),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ElevatedButton(
+                      onPressed: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => DirectChatScreen(friend: f.user, currentUserId: _currentUserId),
+                          ),
+                        );
+                      },
+                      child: const Text('Chat'),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.person_remove_outlined),
+                      onPressed: () async {
+                        await GroupTripApiService.removeFriend(f.user.id);
+                        _loadDashboard();
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
     );
   }
 }
-
