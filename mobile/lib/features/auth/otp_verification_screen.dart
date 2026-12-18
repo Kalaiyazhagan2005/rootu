@@ -2,7 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'services/auth_api_service.dart';
-import '../home/home_screen.dart';
+import '../onboarding/splash_screen.dart';
 
 enum OtpFlowType {
   registration,
@@ -129,10 +129,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
           setState(() => _isLoading = false);
 
           if (createRes.success) {
-            Navigator.of(context).pushAndRemoveUntil(
-              MaterialPageRoute(builder: (_) => const HomeScreen()),
-              (route) => false,
-            );
+            await TravelLoadingScreen.openAfterAuth(context);
           } else {
             setState(() => _errorMessage = createRes.message);
           }

@@ -166,7 +166,7 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
             child: Stack(
               children: [
                 Container(
-                  color: const Color(0xFFEAF3EC),
+                  color: const Color(0xFFF1F3F1),
                   child: const CustomPaint(
                     painter: MountainSilhouettePainter(),
                     child: SizedBox.expand(),

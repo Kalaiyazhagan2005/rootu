@@ -14,11 +14,12 @@ import 'package:rootu_mobile/features/trips/create_trip_screen.dart';
 
 void main() {
   group('Redesigned RootU Screens Widget Tests', () {
-    testWidgets('SplashScreen displays branding and loading indicator', (tester) async {
+    testWidgets('SplashScreen displays branding, bike/car animation, and Loading...', (tester) async {
       await tester.pumpWidget(const MaterialApp(home: SplashScreen(delay: Duration(seconds: 30))));
       expect(find.text('RootU'), findsOneWidget);
       expect(find.text('Plan · Explore · Travel Together'), findsOneWidget);
-      expect(find.text('Getting started...'), findsOneWidget);
+      expect(find.text('Loading...'), findsOneWidget);
+      expect(find.text('Getting started...'), findsNothing);
     });
 
     testWidgets('OnboardingScreen navigates slides and exposes Next / Skip', (tester) async {

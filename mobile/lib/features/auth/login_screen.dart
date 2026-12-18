@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/rootu_branding.dart';
-import '../home/home_screen.dart';
+import '../onboarding/splash_screen.dart';
 import 'forgot_password_screen.dart';
 import 'registration_screen.dart';
 import 'services/auth_api_service.dart';
@@ -58,10 +58,7 @@ class _LoginScreenState extends State<LoginScreen> {
       setState(() => _isLoading = false);
 
       if (res.success) {
-        Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute(builder: (_) => const HomeScreen()),
-          (route) => false,
-        );
+        await TravelLoadingScreen.openAfterAuth(context);
       } else {
         setState(() => _errorMessage = res.message);
       }
@@ -111,7 +108,7 @@ class _LoginScreenState extends State<LoginScreen> {
             child: Stack(
               children: [
                 Container(
-                  color: const Color(0xFFEAF3EC),
+                  color: const Color(0xFFF1F3F1),
                   child: const CustomPaint(
                     painter: MountainSilhouettePainter(),
                     child: SizedBox.expand(),

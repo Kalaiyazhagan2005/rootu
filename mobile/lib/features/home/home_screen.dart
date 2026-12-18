@@ -15,8 +15,18 @@ import '../stranger_trip/stranger_trips_screen.dart';
 import '../trips/create_trip_screen.dart';
 
 class HomeScreen extends StatefulWidget {
+  final String? initialUserName;
+  final List<GroupTrip>? initialTrips;
+  final int? initialUnreadCount;
   final bool skipInitialFetch;
-  const HomeScreen({super.key, this.skipInitialFetch = false});
+
+  const HomeScreen({
+    super.key,
+    this.initialUserName,
+    this.initialTrips,
+    this.initialUnreadCount,
+    this.skipInitialFetch = false,
+  });
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -31,7 +41,16 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    if (!widget.skipInitialFetch) {
+    if (widget.initialUserName != null && widget.initialUserName!.isNotEmpty) {
+      _userName = widget.initialUserName!;
+    }
+    if (widget.initialTrips != null) {
+      _upcomingTrips = List.of(widget.initialTrips!);
+    }
+    if (widget.initialUnreadCount != null) {
+      _unreadCount = widget.initialUnreadCount!;
+    }
+    if (!widget.skipInitialFetch && widget.initialTrips == null) {
       _loadHomeData();
     }
   }
@@ -235,7 +254,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   gradient: const LinearGradient(
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
-                    colors: [Color(0xFF0E4A29), Color(0xFF217144)],
+                    colors: [Color(0xFF1A352D), Color(0xFF2B4D42)],
                   ),
                   borderRadius: BorderRadius.circular(22),
                 ),
@@ -245,7 +264,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF7ED957).withValues(alpha: 0.9),
+                        color: AppTheme.accentAmber,
                         borderRadius: BorderRadius.circular(14),
                       ),
                       child: const Text(
@@ -253,7 +272,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         style: TextStyle(
                           fontSize: 10,
                           fontWeight: FontWeight.w800,
-                          color: AppTheme.primaryDark,
+                          color: Colors.white,
                           letterSpacing: 0.6,
                         ),
                       ),

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../core/theme/app_theme.dart';
 
-/// Custom painter rendering layered pine mountain silhouettes matching the RootU header/footer theme.
+/// Minimalist smooth misty-ridge painter replacing jagged silhouettes for a calm header/footer.
 class MountainSilhouettePainter extends CustomPainter {
   final bool isFooter;
 
@@ -9,65 +9,38 @@ class MountainSilhouettePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final backPaint = Paint()..color = const Color(0xFFD6EADF);
-    final midPaint = Paint()..color = const Color(0xFF9AC8AD);
-    final frontPaint = Paint()..color = AppTheme.primaryDark.withValues(alpha: 0.9);
-
     final w = size.width;
     final h = size.height;
 
+    final backPaint = Paint()..color = const Color(0xFFE6ECE8);
+    final midPaint = Paint()..color = const Color(0xFFD6E0DA);
+
     final backPath = Path()
       ..moveTo(0, h)
-      ..lineTo(0, h * 0.55)
-      ..lineTo(w * 0.22, h * 0.28)
-      ..lineTo(w * 0.45, h * 0.48)
-      ..lineTo(w * 0.72, h * 0.18)
-      ..lineTo(w, h * 0.45)
+      ..lineTo(0, h * 0.56)
+      ..quadraticBezierTo(w * 0.25, h * 0.30, w * 0.52, h * 0.48)
+      ..quadraticBezierTo(w * 0.78, h * 0.64, w, h * 0.36)
       ..lineTo(w, h)
       ..close();
     canvas.drawPath(backPath, backPaint);
 
     final midPath = Path()
       ..moveTo(0, h)
-      ..lineTo(0, h * 0.68)
-      ..lineTo(w * 0.18, h * 0.42)
-      ..lineTo(w * 0.38, h * 0.62)
-      ..lineTo(w * 0.62, h * 0.35)
-      ..lineTo(w * 0.85, h * 0.58)
-      ..lineTo(w, h * 0.42)
+      ..lineTo(0, h * 0.72)
+      ..quadraticBezierTo(w * 0.32, h * 0.48, w * 0.64, h * 0.66)
+      ..quadraticBezierTo(w * 0.85, h * 0.76, w, h * 0.56)
       ..lineTo(w, h)
       ..close();
     canvas.drawPath(midPath, midPaint);
-
-    // Subtle pine silhouettes near edges
-    for (var i = 0; i < 6; i++) {
-      final px = w * (0.04 + i * 0.035);
-      final py = h * 0.78;
-      _drawPine(canvas, Offset(px, py), 18 + (i % 3) * 6.0, frontPaint);
-    }
-    for (var i = 0; i < 6; i++) {
-      final px = w * (0.78 + i * 0.04);
-      final py = h * 0.78;
-      _drawPine(canvas, Offset(px, py), 16 + (i % 3) * 7.0, frontPaint);
-    }
 
     if (!isFooter) {
       final curvePaint = Paint()..color = AppTheme.backgroundCream;
       final curvePath = Path()
         ..moveTo(0, h)
-        ..quadraticBezierTo(w * 0.5, h * 0.72, w, h)
+        ..quadraticBezierTo(w * 0.5, h * 0.76, w, h)
         ..close();
       canvas.drawPath(curvePath, curvePaint);
     }
-  }
-
-  void _drawPine(Canvas canvas, Offset base, double height, Paint paint) {
-    final path = Path()
-      ..moveTo(base.dx, base.dy - height)
-      ..lineTo(base.dx - height * 0.35, base.dy)
-      ..lineTo(base.dx + height * 0.35, base.dy)
-      ..close();
-    canvas.drawPath(path, paint);
   }
 
   @override
@@ -119,7 +92,7 @@ class RootuMountainHeader extends StatelessWidget {
         children: [
           Positioned.fill(
             child: Container(
-              color: const Color(0xFFEAF3EC),
+              color: const Color(0xFFF1F3F1),
               child: const CustomPaint(painter: MountainSilhouettePainter()),
             ),
           ),
